@@ -1,7 +1,6 @@
 const { TelegramClient, Api } = require('telegram');
 const { StringSession } = require('telegram/sessions');
 const { NewMessage, Raw } = require('telegram/events');
-const { Button } = require('telegram/tl/custom/button');
 const readline = require('readline');
 
 const config = require('./config');
@@ -12,19 +11,6 @@ const { WfRunner } = require('./workflow-wf1');
 const { Wf2BdsdRunner, isPureBdsdList } = require('./workflow-wf2');
 const { Wf4Runner, looksLikeWf4List } = require('./workflow-wf4');
 const { createControlServer } = require('./control-server');
-
-/** Nút refresh giá USDT (reply keyboard dưới tin giá). */
-const USDT_PRICE_REFRESH_BTN = 'Cập nhật lại';
-/** Nội dung tin mang nút (khác text nút để tin outgoing của bot không tự kích hoạt refresh). */
-const USDT_PRICE_REFRESH_HINT = '🔄 Bấm nút bên dưới để cập nhật lại giá USDT';
-
-function isUsdtPriceRefreshText(text) {
-  const t = String(text || '')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, ' ');
-  return t === 'cập nhật lại' || t === 'cập nhập lại';
-}
 
 class BankTransactionUserbot {
   constructor() {
@@ -41,8 +27,6 @@ class BankTransactionUserbot {
     this.ratePending = new Map();
     this.okxRateCache = null;
     this.rateWaitMs = 20 * 60 * 1000;
-    /** chatId → { kind: 'okx'|'binan'|'bybit'|'huilv', priceMsgId, buttonMsgId, askMessageId? } */
-    this.usdtPriceRefresh = new Map();
     this.aiHistory = new Ai.ChatHistoryStore(config.aiMaxHistory || 12);
     this.controlServer = null;
     this.aiBusyChats = new Set();
@@ -584,14 +568,6 @@ class BankTransactionUserbot {
         this.processedMessages.set(messageKey, currentTime);
         await this.handleCommand(messageText, chatId, messageId, message);
         return;
-      }
-
-      if (isUsdtPriceRefreshText(messageText)) {
-        const refreshed = await this.handleUsdtPriceRefresh(chatId, messageId, message);
-        if (refreshed) {
-          this.processedMessages.set(messageKey, currentTime);
-          return;
-        }
       }
 
       const rateHandled = await this.handleRateDeskMessage(message, messageText);
@@ -1636,10 +1612,10 @@ Tin định dạng giao dịch ngân hàng không dùng làm biểu thức.
 /huilv pause [nhóm khách] — Tắt giá OKX của riêng nhóm đó. Hỏi thẻ vẫn chạy
 /huilv off [nhóm khách] — Gỡ nhóm khách
 /huilv list — Xem cấu hình
-/okx — Liệt kê giá 10 thương nhân cột Mua OKX mốc 100 triệu, bỏ người đầu; tin dưới có nút Cập nhật lại
-/binan — Liệt kê giá 10 thương nhân cột Mua Binance mốc 100 triệu, bỏ người đầu; tin dưới có nút Cập nhật lại
-/bybit — Liệt kê giá 10 thương nhân cột Mua Bybit mốc 100 triệu, bỏ người đầu; tin dưới có nút Cập nhật lại
-Hỏi giá (汇率, 价格, 牌价, 多少, huilv): chỉ nhóm đã /huilv on mới gửi "1" rồi reply 汇率 = hàng 5 cột Mua OKX mốc 100 triệu + 230; tin dưới có nút Cập nhật lại. Nhóm chưa bật thì bot im.
+/okx — Liệt kê giá 10 thương nhân cột Mua OKX mốc 100 triệu, bỏ người đầu
+/binan — Liệt kê giá 10 thương nhân cột Mua Binance mốc 100 triệu, bỏ người đầu
+/bybit — Liệt kê giá 10 thương nhân cột Mua Bybit mốc 100 triệu, bỏ người đầu
+Hỏi giá (汇率, 价格, 牌价, 多少, huilv): chỉ nhóm đã /huilv on mới gửi "1" rồi reply 汇率 = hàng 5 cột Mua OKX mốc 100 triệu + 230. Nhóm chưa bật thì bot im.
 Hỏi thẻ (卡, 银行卡, 要卡, 换卡, 卡号, ka): gửi "1", nhắn nhóm báo giá và tag. Câu có số tiền thì dòng dưới tin nhóm báo giá là số đó, ví dụ 31.000.000 vnd. Câu chứa từ tín hiệu (bình thường, bt, bth, bank bth, còn, vào, đánh vào, kể cả không dấu) thì reply 可以进. Câu có không, ko, đừng, khóa hoặc đổi thì hỏi thẻ mới. Thẻ mới được tách ngân hàng, số tài khoản, tên, rồi hỏi "thẻ đã test chưa a". Có rồi, test rồi, ok, được, hoặc từ tín hiệu 可以进 (bình thường, bt, bth, bank bth, còn, vào, đánh vào) thì mới gửi caption sang nhóm khách. Chưa, không, nhầm, sai thì xin thẻ khác. Tin thẻ không kèm tỷ giá. Hết 20 phút thì hủy.
 
 **Commands - Admin:**
@@ -4936,167 +4912,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
 
   async replyHuilv(customerGroupId, askMessageId) {
     const text = await this.getHuilvText();
-    await this.sendUsdtPriceWithRefresh(customerGroupId, askMessageId, text, 'huilv');
+    await this.sendReply(customerGroupId, askMessageId, text);
     Utils.log(`💱 Đã báo ${text} cho nhóm ${customerGroupId}`);
-  }
-
-  usdtPriceRefreshButtons() {
-    return Button.text(USDT_PRICE_REFRESH_BTN, true);
-  }
-
-  /**
-   * Gửi tin giá USDT, rồi tin phía dưới gắn nút «Cập nhật lại».
-   * @returns {Promise<{ priceMsg: object|null, buttonMsg: object|null }>}
-   */
-  async sendUsdtPriceWithRefresh(chatId, replyToId, text, kind) {
-    let priceMsg = null;
-    try {
-      priceMsg = await this.client.sendMessage(chatId, {
-        message: text,
-        replyTo: replyToId || undefined,
-      });
-    } catch (error) {
-      Utils.log(`❌ Lỗi gửi tin giá USDT: ${error.message}`);
-      return { priceMsg: null, buttonMsg: null };
-    }
-
-    let buttonMsg = null;
-    try {
-      buttonMsg = await this.client.sendMessage(chatId, {
-        message: USDT_PRICE_REFRESH_HINT,
-        buttons: this.usdtPriceRefreshButtons(),
-      });
-    } catch (error) {
-      Utils.log(`⚠️ Không gắn nút ${USDT_PRICE_REFRESH_BTN}: ${error.message}`);
-    }
-
-    const priceMsgId = priceMsg?.id;
-    const buttonMsgId = buttonMsg?.id;
-    if (priceMsgId != null) {
-      this.usdtPriceRefresh.set(String(chatId), {
-        kind,
-        priceMsgId,
-        buttonMsgId: buttonMsgId ?? null,
-        askMessageId: replyToId || null,
-        at: Date.now(),
-      });
-    }
-    return { priceMsg, buttonMsg };
-  }
-
-  async loadUsdtPriceText(kind) {
-    if (kind === 'huilv') {
-      this.okxRateCache = null;
-      return this.getHuilvText();
-    }
-    if (kind === 'okx') {
-      return Utils.listOkxMerchants({ amount: 100000000, skip: 1, count: 10 });
-    }
-    if (kind === 'binan') {
-      return Utils.listBinanceMerchants({ amount: 100000000, skip: 1, count: 10 });
-    }
-    if (kind === 'bybit') {
-      return Utils.listBybitMerchants({ amount: 100000000, skip: 1, count: 10 });
-    }
-    return null;
-  }
-
-  async handleUsdtPriceRefresh(chatId, messageId, originalMessage) {
-    const key = String(chatId);
-    const state = this.usdtPriceRefresh.get(key);
-    if (!state?.kind) return false;
-    if (state.at && Date.now() - state.at > 6 * 60 * 60 * 1000) {
-      this.usdtPriceRefresh.delete(key);
-      return false;
-    }
-
-    const kind = state.kind;
-    if (kind === 'huilv') {
-      const customer = this.customerRecord(chatId);
-      if (!customer || !this.priceQuotesEnabled(customer)) {
-        return false;
-      }
-    } else if (!(originalMessage?.out === true || this.isOwnerOrAdmin(originalMessage))) {
-      // Có state giá P2P trong chat nhưng không phải admin → nuốt tin nút, không refresh
-      return true;
-    }
-
-    try {
-      const text = await this.loadUsdtPriceText(kind);
-      const body =
-        text ||
-        (kind === 'huilv'
-          ? Utils.RATE_UNAVAILABLE
-          : `Không lấy được giá ${kind === 'binan' ? 'Binance' : kind === 'bybit' ? 'Bybit' : 'OKX'}.`);
-
-      let edited = false;
-      if (state.priceMsgId != null) {
-        try {
-          await this.client.editMessage(chatId, {
-            message: state.priceMsgId,
-            text: body,
-          });
-          edited = true;
-        } catch (error) {
-          Utils.log(`⚠️ Không sửa tin giá cũ: ${error.message}`);
-        }
-      }
-
-      if (!edited) {
-        const sent = await this.sendUsdtPriceWithRefresh(
-          chatId,
-          state.askMessageId || messageId,
-          body,
-          kind
-        );
-        if (!sent.priceMsg) {
-          await this.sendReply(chatId, messageId, body);
-        }
-      } else {
-        // Giữ / làm mới nút ở tin phía dưới
-        try {
-          if (state.buttonMsgId != null) {
-            await this.client.editMessage(chatId, {
-              message: state.buttonMsgId,
-              text: USDT_PRICE_REFRESH_HINT,
-              buttons: this.usdtPriceRefreshButtons(),
-            });
-          } else {
-            const buttonMsg = await this.client.sendMessage(chatId, {
-              message: USDT_PRICE_REFRESH_HINT,
-              buttons: this.usdtPriceRefreshButtons(),
-            });
-            state.buttonMsgId = buttonMsg?.id ?? null;
-          }
-        } catch (error) {
-          Utils.log(`⚠️ Không làm mới nút giá: ${error.message}`);
-          try {
-            const buttonMsg = await this.client.sendMessage(chatId, {
-              message: USDT_PRICE_REFRESH_HINT,
-              buttons: this.usdtPriceRefreshButtons(),
-            });
-            state.buttonMsgId = buttonMsg?.id ?? null;
-          } catch (e2) {
-            Utils.log(`⚠️ Gửi lại nút giá lỗi: ${e2.message}`);
-          }
-        }
-        state.at = Date.now();
-        this.usdtPriceRefresh.set(key, state);
-      }
-
-      Utils.log(`🔄 Đã ${USDT_PRICE_REFRESH_BTN.toLowerCase()} giá ${kind} cho ${key}`);
-      return true;
-    } catch (error) {
-      Utils.log(`❌ Refresh giá USDT lỗi: ${error.message}`);
-      await this.sendReply(
-        chatId,
-        messageId,
-        kind === 'huilv'
-          ? Utils.RATE_UNAVAILABLE
-          : `Không lấy được giá ${kind === 'binan' ? 'Binance' : kind === 'bybit' ? 'Bybit' : 'OKX'}.`
-      );
-      return true;
-    }
   }
 
   mentionRecord(user) {
@@ -5492,12 +5309,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   }
 
   async replyP2pList(chatId, messageId, exchange, load) {
-    const kind =
-      exchange === 'Binance' ? 'binan' : exchange === 'Bybit' ? 'bybit' : 'okx';
     try {
       const text = await load();
-      const body = text || `Không lấy được giá ${exchange}.`;
-      await this.sendUsdtPriceWithRefresh(chatId, messageId, body, kind);
+      await this.sendReply(chatId, messageId, text || `Không lấy được giá ${exchange}.`);
     } catch (error) {
       Utils.log(`❌ /${exchange.toLowerCase()} lỗi: ${error.message}`);
       await this.sendReply(chatId, messageId, `Không lấy được giá ${exchange}.`);
