@@ -13,6 +13,29 @@ const { Wf4Runner, looksLikeWf4List } = require('./workflow-wf4');
 const { isWf1AnnotatedRepairMessage } = require('./workflow-wf1');
 const { createControlServer } = require('./control-server');
 
+/** Pic3 / Pic4: cùng luồng nhóm A → nhóm B, khác ở loại ảnh AI cần xác nhận. */
+const PIC_FORWARD_KINDS = {
+  pic3: {
+    cmd: 'pic3',
+    label: 'Pic3',
+    emoji: '🧾',
+    settingsKey: 'pic3Settings',
+    what: 'QR ngân hàng VN',
+    classify: (args) => Utils.classifyVnBankQrOpenAI(args),
+    acceptsText: true,
+    textWhat: 'thông tin chuyển khoản ngân hàng VN',
+    classifyText: (args) => Utils.classifyVnTransferInfoTextOpenAI(args),
+  },
+  pic4: {
+    cmd: 'pic4',
+    label: 'Pic4',
+    emoji: '💵',
+    settingsKey: 'pic4Settings',
+    what: 'bill chuyển khoản VND',
+    classify: (args) => Utils.classifyVnTransferBillOpenAI(args),
+  },
+};
+
 class BankTransactionUserbot {
   constructor() {
     this.client = null;
@@ -26,6 +49,11 @@ class BankTransactionUserbot {
     this.forwardMirrorMap = new Map();
     this.forwardMirrorTtlMs = 2 * 60 * 60 * 1000; // TTL ~2h
     this.ratePending = new Map();
+    this.picFwdQueues = new Map();
+    /** Cache tên nhóm / user cho các lệnh list: key → { value, until } */
+    this.nameCache = new Map();
+    /** chat đích → thời điểm hết hạn: bỏ qua tin outgoing do pic3/pic4 vừa gửi (chống vòng A↔B) */
+    this.picFwdOutboundUntil = new Map();
     this.okxRateCache = null;
     this.rateWaitMs = 20 * 60 * 1000;
     this.aiHistory = new Ai.ChatHistoryStore(config.aiMaxHistory || 12);
@@ -597,6 +625,9 @@ class BankTransactionUserbot {
       // Kiểm tra pic2 settings trước (không phụ thuộc vào replyEnabled)
       await this.checkPic2Message(message);
 
+      // Pic3 (QR ngân hàng VN) / Pic4 (bill chuyển khoản VND): nhóm A → nhóm B (không phụ thuộc replyEnabled)
+      await this.checkPicFwdMessages(message);
+
       // Kiểm tra auto-forward / mirror reply 1/2/3 (không phụ thuộc vào replyEnabled)
       if (message.replyTo) {
         const mirrored = await this.checkForwardMirrorReply(message);
@@ -972,6 +1003,22 @@ class BankTransactionUserbot {
           return;
         }
         await this.handlePic2Command(args, chatId, messageId);
+        break;
+
+      case '/pic3':
+        if (!this.isOwnerOrAdmin(originalMessage.senderId?.toString())) {
+          await this.sendReply(chatId, messageId, '');
+          return;
+        }
+        await this.handlePicFwdCommand('pic3', args, chatId, messageId);
+        break;
+
+      case '/pic4':
+        if (!this.isOwnerOrAdmin(originalMessage.senderId?.toString())) {
+          await this.sendReply(chatId, messageId, '');
+          return;
+        }
+        await this.handlePicFwdCommand('pic4', args, chatId, messageId);
         break;
       
       case '/trigger':
@@ -1524,6 +1571,8 @@ class BankTransactionUserbot {
 /admin - Admin management 👑
 /groups - Danh sách groups 👑
 /pic2 - Cấu hình pic2 👑
+/pic3 - QR ngân hàng VN nhóm A → nhóm B 👑
+/pic4 - Bill chuyển khoản VND nhóm A → nhóm B 👑
 /trigger - Whitelist mirror 1/2/3 (nhóm B) 👑
 /setforward - Thiết lập auto-forward 👑
 /setforward2 - Thiết lập global forward 👑
@@ -1587,6 +1636,8 @@ Tin định dạng giao dịch ngân hàng không dùng làm biểu thức.
 **Commands - Pic2 (auto reply khi gửi ảnh, 👑 admin):**
 /pic2 — Hướng dẫn Pic2 (gõ riêng lệnh này)
 /pic2 on [groupId] [userId hoặc @username] [nội dung reply] — Thêm rule mới (cùng nhóm có thể nhiều rule, không ghi đè rule cũ)
+/pic2 add [groupId] [ruleId|số] [id1,id2,@user] — Thêm id vào rule đã có (cùng nội dung reply, không mất rule cũ)
+/pic2 del [groupId] [ruleId|số] [id1,id2,@user] — Bớt id khỏi rule
 /pic2 list — Liệt kê tất cả rule (mỗi dòng có # thứ tự và \`ruleId\`)
 /pic2 list [groupId] — Chỉ các rule của nhóm đó
 /pic2 off [groupId] hoặc /pic2 off all [groupId] — Xóa hết rule của nhóm
@@ -1602,7 +1653,20 @@ Tin định dạng giao dịch ngân hàng không dùng làm biểu thức.
 /pic2 off -1001234567890 1
 /pic2 off all -1001234567890
 
+**Commands - Pic3 (QR ngân hàng VN nhóm A → nhóm B, 👑 admin):**
+/pic3 on [nhóm A] [nhóm B] [id1,id2,@user] [caption riêng] — Id được phép gửi ảnh ở nhóm A (cách nhau dấu phẩy, không dấu cách). AI xem ảnh là QR ngân hàng VN mới gửi sang B, caption = caption gốc + caption riêng + số thứ tự (#N, tự reset về 1 lúc 0h giờ Việt Nam). Pic3 cũng nhận tin **text** thông tin chuyển khoản (số TK + ngân hàng + tên chủ TK, giống tin /qr on tạo QR): AI xác nhận thì gửi lại nguyên văn + caption riêng + #N. Gửi xong bot thả tim ❤ vào tin ở nhóm A
+/pic3 add [nhóm A] [ruleId|số] [id1,id2,@user] — Thêm id vào rule đã có (giữ số thứ tự trong ngày)
+/pic3 del [nhóm A] [ruleId|số] [id1,id2,@user] — Bớt id khỏi rule
+/pic3 list [nhóm A] — Liệt kê rule
+/pic3 off [nhóm A] [ruleId|số] hoặc /pic3 off all [nhóm A] — Xóa rule
+Ví dụ: /pic3 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
+
+**Commands - Pic4 (bill chuyển khoản VND nhóm A → nhóm B, 👑 admin):**
+Giống hệt /pic3 (on, add, del, list, off) nhưng AI xác nhận ảnh là bill chuyển khoản VND mới gửi sang B. Số thứ tự #N tính riêng.
+Ví dụ: /pic4 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
+
 **Lưu ý Pic2:** chỉ chạy khi user gửi **ảnh** (không tính sticker). Nhiều rule cùng khớp một user → dùng rule **đầu tiên** trong list (một reply cho một tin ảnh).
+**Pic2 với id userbot (\`self\` hoặc id của chính bot):** reply nội dung X được gửi xong sẽ tự xóa sau 1 giây (dùng làm tín hiệu cho bot khác, vd bot kế toán). Rule cho user khác không bị xóa.
 **Pic2 + setforward:** \`/pic2 on [nhóm_đích] self [nội dung]\` — nhận ảnh do chính bot gửi khi /setforward copy sang nhóm đó.
 
 **Commands - Copy hàng loạt (👑 admin, gõ trong nhóm/kênh đích):**
@@ -1728,6 +1792,8 @@ Mỗi \`/pic2 on\` **thêm** rule mới trong nhóm (không ghi đè). Sau khi t
 
 **Lệnh**
 /pic2 on [groupId] [userId hoặc @username hoặc self/me] [nội dung reply]
+/pic2 add [groupId] [ruleId|số] [id1,id2,@user]  → thêm id vào rule đã có (cùng reply)
+/pic2 del [groupId] [ruleId|số] [id1,id2,@user]  → bớt id khỏi rule
 /pic2 list  |  /pic2 list [groupId]
 /pic2 off [groupId]  hoặc  /pic2 off all [groupId]  → xóa hết rule nhóm
 /pic2 off [groupId] [ruleId]  → xóa một rule
@@ -1764,6 +1830,11 @@ Mỗi \`/pic2 on\` **thêm** rule mới trong nhóm (không ghi đè). Sau khi t
       
       case 'list':
         await this.handlePic2ListCommand(args.slice(1), chatId, messageId);
+        break;
+
+      case 'add':
+      case 'del':
+        await this.handlePic2EditIdsCommand(action, args.slice(1), chatId, messageId);
         break;
       
       default:
@@ -1839,6 +1910,67 @@ Mỗi \`/pic2 on\` **thêm** rule mới trong nhóm (không ghi đè). Sau khi t
       Utils.log(`❌ Lỗi khi bật pic2: ${error.message}`);
       await this.sendReply(chatId, messageId, '❌ Có lỗi xảy ra khi cấu hình pic2');
     }
+  }
+
+  /** /pic2 add|del [groupId] [ruleId|số] [id1,id2,@user] — rule cũ giữ nguyên, id thêm lưu ở extraTargets */
+  async handlePic2EditIdsCommand(action, args, chatId, messageId) {
+    const usage = `❗ /pic2 ${action} [groupId] [ruleId|số] [id1,id2,@user]`;
+    const [groupId, selector, idsRaw] = args;
+    if (!groupId || !/^-?\d+$/.test(groupId) || !selector || !idsRaw) {
+      await this.sendReply(chatId, messageId, usage);
+      return;
+    }
+    const ids = Utils.parsePic3Ids(idsRaw);
+    if (ids.error) {
+      await this.sendReply(chatId, messageId, `❌ ${ids.error}\n${usage}`);
+      return;
+    }
+    Utils.normalizePic2Settings(this.settings);
+    const key = Object.keys(this.settings.pic2Settings || {}).find((gid) =>
+      Utils.getAlternateGroupIds(groupId).includes(gid)
+    );
+    const rules = key ? this.settings.pic2Settings[key] : null;
+    if (!Array.isArray(rules) || !rules.length) {
+      await this.sendReply(chatId, messageId, `❌ Không có rule pic2 cho group \`${groupId}\``);
+      return;
+    }
+    let rule = rules.find((r) => r.id === selector);
+    if (!rule && /^\d+$/.test(selector)) rule = rules[parseInt(selector, 10) - 1];
+    if (!rule) {
+      await this.sendReply(chatId, messageId, `❌ Không thấy rule \`${selector}\` trong group \`${groupId}\``);
+      return;
+    }
+
+    const current = Utils.getPic2RuleTargets(rule);
+    let next;
+    let summary;
+    if (action === 'add') {
+      const have = new Set(current.map((t) => t.toLowerCase()));
+      const added = ids.allowed.filter((t) => !have.has(t.toLowerCase()));
+      next = [...current, ...added];
+      summary = `thêm ${added.length ? added.join(', ') : '(không có id mới)'}`;
+    } else {
+      const drop = new Set(ids.allowed.map((t) => t.toLowerCase()));
+      next = current.filter((t) => !drop.has(t.toLowerCase()));
+      if (!next.length) {
+        await this.sendReply(
+          chatId,
+          messageId,
+          `❌ Không thể bỏ hết id. Dùng /pic2 off ${groupId} ${rule.id} nếu muốn xoá rule`
+        );
+        return;
+      }
+      summary = `bỏ ${current.length - next.length} id`;
+    }
+    rule.targetUser = next[0];
+    if (next.length > 1) rule.extraTargets = next.slice(1);
+    else delete rule.extraTargets;
+    Utils.saveSettings(this.settings);
+    await this.sendReply(
+      chatId,
+      messageId,
+      `✅ Pic2 rule \`${rule.id}\`: ${summary}\nId áp dụng: ${next.join(', ')}\nReply: "${rule.replyMessage}"`
+    );
   }
 
   // Xử lý /pic2 off
@@ -1947,33 +2079,35 @@ Mỗi \`/pic2 on\` **thêm** rule mới trong nhóm (không ghi đè). Sau khi t
         }
       }
 
-      let listMsg = '📸 **Danh sách Pic2 Settings**\n\n';
-      let listedAny = false;
-
+      const columns = [
+        { title: '#', max: 3 },
+        { title: 'Rule', max: 8 },
+        { title: 'Người dùng', max: 18 },
+        { title: 'User / ID', max: 50 },
+        { title: 'Reply', max: 22 },
+        { title: 'TT', max: 3 },
+      ];
+      const blocks = [];
       for (const [groupId, rules] of entries) {
-        if (!Array.isArray(rules) || rules.length === 0) {
-          continue;
+        if (!Array.isArray(rules) || rules.length === 0) continue;
+        const groupName = await this.getGroupName(groupId);
+        const rows = [];
+        for (let i = 0; i < rules.length; i++) {
+          const rule = rules[i];
+          const users = await this.userCells(Utils.getPic2RuleTargets(rule));
+          rows.push([i + 1, rule.id || '-', users.names, users.contacts, rule.replyMessage, rule.enabled ? 'BẬT' : 'TẮT']);
         }
-        listedAny = true;
-        listMsg += `**Group:** \`${groupId}\`\n`;
-        rules.forEach((config, i) => {
-          const status = config.enabled ? '🟢 BẬT' : '🔴 TẮT';
-          const userDisplay = config.targetUser.startsWith('@') ? config.targetUser : `ID: ${config.targetUser}`;
-          const rid = config.id || '(no id)';
-          listMsg += `  **#${i + 1}** id: \`${rid}\` ${status}\n`;
-          listMsg += `  **User:** ${userDisplay}\n`;
-          listMsg += `  **Message:** "${config.replyMessage}"\n`;
-        });
-        listMsg += '\n';
+        blocks.push(
+          ...Utils.buildTableMessages({ title: `📸 Pic2 | Nhóm: ${groupName} (${groupId})`, columns, rows })
+        );
       }
 
-      if (!listedAny) {
+      if (!blocks.length) {
         await this.sendReply(chatId, messageId, '📝 Chưa có cấu hình pic2 nào');
         return;
       }
 
-      await this.sendReply(chatId, messageId, listMsg.trim());
-
+      await this.sendHtmlMessages(chatId, messageId, Utils.packHtmlBlocks(blocks));
     } catch (error) {
       Utils.log(`❌ Lỗi khi xem danh sách pic2: ${error.message}`);
       await this.sendReply(chatId, messageId, '❌ Có lỗi xảy ra khi xem danh sách');
@@ -2229,6 +2363,435 @@ Admin reply vào tin nhắn bất kỳ và nhập ${Utils.hasEmoji(trigger) ? `e
     } catch (error) {
       Utils.log(`❌ Lỗi khi xử lý /removeforward2: ${error.message}`);
       await this.sendReply(chatId, messageId, '❌ Có lỗi xảy ra khi xóa forward2 rule');
+    }
+  }
+
+  // Xử lý command /listforward2
+  async handleListForward2Command(chatId, messageId) {
+    try {
+      const activeRules = Utils.getActiveForward2Rules(this.settings);
+
+      if (activeRules.length === 0) {
+        await this.sendReply(chatId, messageId, '📝 Chưa có Forward2 rule nào được thiết lập.');
+        return;
+      }
+
+      const columns = [
+        { title: '#', max: 3 },
+        { title: 'Đến nhóm', max: 22 },
+        { title: 'Trigger', max: 10 },
+        { title: 'Tạo bởi', max: 18 },
+        { title: 'Ngày tạo', max: 20 },
+      ];
+      const rows = [];
+      for (let index = 0; index < activeRules.length; index++) {
+        const rule = activeRules[index];
+        const creator = await this.userCells([rule.createdBy]);
+        rows.push([
+          index + 1,
+          await this.groupCell(rule.destGroupId),
+          rule.trigger,
+          [creator.names[0], creator.contacts[0]],
+          Utils.formatDate(rule.createdTime),
+        ]);
+      }
+      const messages = Utils.buildTableMessages({
+        title: '🌐 Forward2 rules (từ bất kỳ nhóm nào)',
+        columns,
+        rows,
+      });
+      await this.sendHtmlMessages(chatId, messageId, messages);
+    } catch (error) {
+      Utils.log(`❌ Lỗi khi xử lý /listforward2: ${error.message}`);
+      await this.sendReply(chatId, messageId, '❌ Có lỗi xảy ra khi xem danh sách forward2 rules');
+    }
+  }
+
+  // /trigger — whitelist user được mirror reply 1/2/3 từ nhóm B về A
+  async handleTriggerCommand(args, chatId, messageId) {
+    try {
+      const helpText = `❗ **Cú pháp /trigger** (👑 admin)
+
+Thêm người được mirror 1/2/3 ở nhóm B:
+\`/trigger [id_nhóm_B] [userId hoặc self/me]\`
+
+Xóa:
+\`/trigger off [id_nhóm_B] [userId hoặc self/me]\`
+
+Xem danh sách:
+\`/trigger list\`
+\`/trigger list [id_nhóm_B]\`
+
+**Ví dụ:**
+\`/trigger -1001234567890 123456789\`
+\`/trigger -1001234567890 self\`
+\`/trigger off -1001234567890 123456789\`
+\`/trigger list -1001234567890\`
+
+**Lưu ý:** Chỉ user trong list (kể cả userbot nếu dùng \`self\`) reply \`1\`/\`2\`/\`3\` vào ảnh đã setforward ở B mới mirror về A.`;
+
+      if (!args || args.length === 0) {
+        await this.sendReply(chatId, messageId, helpText);
+        return;
+      }
+
+      const me = await this.getMeCached();
+      const sub = String(args[0]).toLowerCase();
+
+      if (sub === 'list') {
+        const filterGid = args[1] ? String(args[1]) : null;
+        if (filterGid && !Utils.isValidGroupId(filterGid)) {
+          await this.sendReply(chatId, messageId, '❌ ID nhóm không hợp lệ (phải bắt đầu bằng -)');
+          return;
+        }
+
+        const mt = this.settings.mirrorTriggers || {};
+        let entries = Object.entries(mt).filter(([, v]) => Array.isArray(v) && v.length);
+        if (filterGid) {
+          const alts = new Set(Utils.getAlternateGroupIds(filterGid));
+          entries = entries.filter(([gid]) => alts.has(gid));
+        }
+
+        if (!entries.length) {
+          await this.sendReply(
+            chatId,
+            messageId,
+            filterGid
+              ? `📝 Chưa có trigger cho nhóm \`${filterGid}\``
+              : '📝 Chưa có mirror trigger nào'
+          );
+          return;
+        }
+
+        const columns = [
+          { title: '#', max: 3 },
+          { title: 'Người dùng', max: 22 },
+          { title: 'User / ID', max: 50 },
+        ];
+        const blocks = [];
+        for (const [gid, users] of entries) {
+          const groupName = await this.getGroupName(gid);
+          const cells = await this.userCells(users);
+          const rows = cells.names.map((name, i) => [i + 1, name, cells.contacts[i]]);
+          blocks.push(
+            ...Utils.buildTableMessages({
+              title: `📋 Mirror triggers | Nhóm B: ${groupName} (${gid})`,
+              columns,
+              rows,
+            })
+          );
+        }
+        await this.sendHtmlMessages(chatId, messageId, Utils.packHtmlBlocks(blocks));
+        return;
+      }
+
+      if (sub === 'off' || sub === 'remove' || sub === 'del') {
+        if (args.length < 3) {
+          await this.sendReply(
+            chatId,
+            messageId,
+            '❗ Sử dụng: /trigger off [id_nhóm_B] [userId hoặc self]'
+          );
+          return;
+        }
+        const groupId = args[1];
+        const userRef = args[2];
+        if (!Utils.isValidGroupId(groupId)) {
+          await this.sendReply(chatId, messageId, '❌ ID nhóm không hợp lệ (phải bắt đầu bằng -)');
+          return;
+        }
+        const result = Utils.removeMirrorTriggerUser(this.settings, groupId, userRef, me);
+        if (!result.success) {
+          await this.sendReply(chatId, messageId, `❌ ${result.message}`);
+          return;
+        }
+        Utils.saveSettings(this.settings);
+        await this.sendReply(
+          chatId,
+          messageId,
+          `✅ Đã xóa trigger \`${result.userId}\` khỏi nhóm \`${groupId}\``
+        );
+        return;
+      }
+
+      if (args.length < 2) {
+        await this.sendReply(chatId, messageId, helpText);
+        return;
+      }
+
+      const groupId = args[0];
+      const userRef = args[1];
+      if (!Utils.isValidGroupId(groupId)) {
+        await this.sendReply(chatId, messageId, '❌ ID nhóm không hợp lệ (phải bắt đầu bằng -)');
+        return;
+      }
+
+      const isSelf =
+        ['self', 'me', '@me'].includes(String(userRef).toLowerCase());
+      if (!isSelf && !/^\d+$/.test(String(userRef).trim()) && !String(userRef).startsWith('@')) {
+        await this.sendReply(
+          chatId,
+          messageId,
+          '❌ User phải là ID số, @username, hoặc self/me (userbot)'
+        );
+        return;
+      }
+
+      const result = Utils.addMirrorTriggerUser(this.settings, groupId, userRef, me);
+      if (!result.success) {
+        await this.sendReply(chatId, messageId, `❌ ${result.message}`);
+        return;
+      }
+      Utils.saveSettings(this.settings);
+      const label = isSelf ? `${result.userId} (userbot)` : result.userId;
+      await this.sendReply(
+        chatId,
+        messageId,
+        `✅ Đã thêm trigger mirror:\n📋 Nhóm B: \`${groupId}\`\n👤 User: \`${label}\``
+      );
+      Utils.log(`🟢 Mirror trigger: ${groupId} += ${result.userId}`);
+    } catch (error) {
+      Utils.log(`❌ Lỗi /trigger: ${error.message}`);
+      await this.sendReply(chatId, messageId, '❌ Có lỗi xảy ra khi cấu hình trigger');
+    }
+  }
+
+  // Xử lý command /setforward
+  async handleSetForwardCommand(args, chatId, messageId, originalMessage) {
+    try {
+      if (args.length < 3) {
+        const helpText = `❗ **Cú pháp:**
+/setforward [ID_nhóm_A] [ID_nhóm_B] [trigger]
+
+**Ví dụ Text Trigger:**
+/setforward -1001234567890 -987654321 forward
+/setforward -1001111111111 -1002222222222 copy
+
+**Ví dụ Emoji Trigger:**
+/setforward -1001234567890 -987654321 📋
+/setforward -1001111111111 -1002222222222 🔄
+/setforward -1001111111111 -1002222222222 ⭐
+
+**Chú ý:**
+- ID nhóm phải bắt đầu bằng dấu "-"
+- Trigger có thể là text hoặc emoji 
+- Khi ai đó reply tin nhắn và nhập trigger, tin nhắn sẽ được tự động copy
+- Sau khi copy ảnh sang nhóm B: user đã /trigger reply \`1\` / \`2\` / \`3\` vào ảnh ở B → bot reply cùng số vào ảnh gốc ở A
+- Cấu hình: \`/trigger [id_nhóm_B] [userId]\` hoặc \`self\` cho userbot`;
+        
+        await this.sendReply(chatId, messageId, helpText);
+        return;
+      }
+
+      const sourceGroupId = args[0];
+      const destGroupId = args[1];
+      const trigger = args[2].toLowerCase();
+
+      // Validate Group IDs
+      if (!Utils.isValidGroupId(sourceGroupId)) {
+        await this.sendReply(chatId, messageId, '❌ ID nhóm nguồn không hợp lệ (phải bắt đầu bằng -)');
+        return;
+      }
+
+      if (!Utils.isValidGroupId(destGroupId)) {
+        await this.sendReply(chatId, messageId, '❌ ID nhóm đích không hợp lệ (phải bắt đầu bằng -)');
+        return;
+      }
+
+      if (sourceGroupId === destGroupId) {
+        await this.sendReply(chatId, messageId, '❌ Nhóm nguồn và nhóm đích không thể giống nhau');
+        return;
+      }
+
+      // Lấy thông tin người tạo
+      const sender = originalMessage?.sender;
+      const createdBy = sender?.username ? `@${sender.username}` : 
+                      sender?.firstName ? sender.firstName : 
+                      'Unknown';
+
+      // Thêm rule
+      const result = Utils.addForwardRule(this.settings, sourceGroupId, destGroupId, trigger, createdBy);
+      
+      if (result.success) {
+        Utils.saveSettings(this.settings);
+        
+        // Lấy tên nhóm để hiển thị
+        const sourceGroupInfo = await this.formatGroupInfo(sourceGroupId);
+        const destGroupInfo = await this.formatGroupInfo(destGroupId);
+        
+        const successMsg = `✅ **Đã thiết lập chuyển tiếp tự động:**
+
+📤 **Từ nhóm:** ${sourceGroupInfo}
+📥 **Đến nhóm:** ${destGroupInfo}
+🔤 **Trigger:** ${Utils.hasEmoji(trigger) ? trigger : `\`${trigger}\``}
+👤 **Tạo bởi:** ${createdBy}
+
+**Cách sử dụng:**
+Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emoji ${trigger}` : `"${trigger}"`}
+(hoặc admin react emoji trigger)
+
+**Mirror:** User đã \`/trigger\` reply \`1\` / \`2\` / \`3\` vào ảnh ở B → bot reply cùng số vào ảnh gốc ở A
+(\`/trigger ${destGroupId} [userId|self]\`)`;
+
+        await this.sendReply(chatId, messageId, successMsg);
+        Utils.log(`🟢 Forward rule added: ${sourceGroupId} -> ${destGroupId} (trigger: ${trigger})`);
+      } else {
+        await this.sendReply(chatId, messageId, `❌ ${result.message}`);
+      }
+
+    } catch (error) {
+      Utils.log(`❌ Lỗi khi xử lý /setforward: ${error.message}`);
+      await this.sendReply(chatId, messageId, '❌ Có lỗi xảy ra khi thiết lập forward rule');
+    }
+  }
+
+  // Xử lý command /removeforward
+  async handleRemoveForwardCommand(args, chatId, messageId) {
+    try {
+      if (args.length < 3) {
+        const helpText = `❗ **Cú pháp:**
+/removeforward [ID_nhóm_A] [ID_nhóm_B] [trigger]
+
+**Ví dụ:**
+/removeforward -1001234567890 -987654321 forward`;
+        
+        await this.sendReply(chatId, messageId, helpText);
+        return;
+      }
+
+      const sourceGroupId = args[0];
+      const destGroupId = args[1];
+      const trigger = args[2].toLowerCase();
+
+      // Xóa rule
+      const result = Utils.removeForwardRule(this.settings, sourceGroupId, destGroupId, trigger);
+      
+      if (result.success) {
+        Utils.saveSettings(this.settings);
+        
+        const successMsg = `✅ **Đã xóa rule chuyển tiếp:**
+
+📤 **Từ nhóm:** \`${sourceGroupId}\`
+📥 **Đến nhóm:** \`${destGroupId}\`
+🔤 **Trigger:** ${Utils.hasEmoji(trigger) ? trigger : `\`${trigger}\``}`;
+
+        await this.sendReply(chatId, messageId, successMsg);
+        Utils.log(`🔴 Forward rule removed: ${sourceGroupId} -> ${destGroupId} (trigger: ${trigger})`);
+      } else {
+        await this.sendReply(chatId, messageId, `❌ ${result.message}`);
+      }
+
+    } catch (error) {
+      Utils.log(`❌ Lỗi khi xử lý /removeforward: ${error.message}`);
+      await this.sendReply(chatId, messageId, '❌ Có lỗi xảy ra khi xóa forward rule');
+    }
+  }
+
+  // Helper function để lấy tên nhóm từ ID
+  async getGroupName(groupId) {
+    const key = String(groupId);
+    const hit = this.nameCache.get(`g:${key}`);
+    if (hit && hit.until > Date.now()) return hit.value;
+    let value;
+    let ttl = 10 * 60 * 1000;
+    try {
+      const chat = await this.client.getEntity(groupId);
+      value = chat.title || 'Không có tên';
+    } catch (error) {
+      Utils.log(`⚠️ Không thể lấy tên nhóm ${groupId}: ${error.message}`);
+      value = 'Không xác định';
+      ttl = 60 * 1000;
+    }
+    this.nameCache.set(`g:${key}`, { value, until: Date.now() + ttl });
+    return value;
+  }
+
+  // Helper function để format group info với tên
+  async formatGroupInfo(groupId) {
+    const groupName = await this.getGroupName(groupId);
+    return `\`${groupId}\` | ${groupName}`;
+  }
+
+  /** Ô bảng cho một nhóm: [tên nhóm, id]. */
+  async groupCell(groupId) {
+    return [await this.getGroupName(groupId), String(groupId)];
+  }
+
+  /** Thông tin hiển thị của user từ id / @username / self / entity ({ id, accessHash }). */
+  async resolveUserInfo(ref) {
+    const raw = ref && typeof ref === 'object' ? ref.id ?? ref.userId : ref;
+    const token = String(raw == null ? '' : raw).trim();
+    if (ref && typeof ref === 'object' && ref.className === 'User') {
+      return {
+        name: `${ref.firstName || ''} ${ref.lastName || ''}`.trim(),
+        username: ref.username || '',
+        id: token,
+      };
+    }
+    const cacheKey = `u:${token.toLowerCase()}`;
+    const hit = this.nameCache.get(cacheKey);
+    if (hit && hit.until > Date.now()) return hit.value;
+
+    const fromEntity = (user) => ({
+      name: `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.title || '',
+      username: user.username || '',
+      id: user.id != null ? String(user.id) : '',
+    });
+    let value;
+    let ttl = 10 * 60 * 1000;
+    try {
+      if (['self', 'me', '@me'].includes(token.toLowerCase())) {
+        value = fromEntity(await this.getMeCached());
+      } else if (/^\d+$/.test(token)) {
+        value = fromEntity(await this.client.getEntity(BigInt(token)));
+      } else if (token) {
+        value = fromEntity(await this.client.getEntity(token.replace(/^@/, '')));
+      } else {
+        value = { name: '', username: '', id: '' };
+      }
+    } catch (error) {
+      value = {
+        name: '',
+        username: token.startsWith('@') ? token.slice(1) : '',
+        id: /^\d+$/.test(token) ? token : '',
+      };
+      ttl = 60 * 1000;
+    }
+    if (!value.id && /^\d+$/.test(token)) value.id = token;
+    this.nameCache.set(cacheKey, { value, until: Date.now() + ttl });
+    return value;
+  }
+
+  /** Hai cột song song cho danh sách user: tên | @username · id (mỗi user một dòng). */
+  async userCells(refs) {
+    const names = [];
+    const contacts = [];
+    for (const ref of refs || []) {
+      const info = await this.resolveUserInfo(ref);
+      names.push(info.name || '(không rõ)');
+      const parts = [info.username ? `@${info.username}` : '', info.id].filter(Boolean);
+      contacts.push(parts.join(' · ') || String(ref && typeof ref === 'object' ? ref.id : ref));
+    }
+    if (!names.length) {
+      names.push('-');
+      contacts.push('');
+    }
+    return { names, contacts };
+  }
+
+  /** Gửi danh sách tin HTML (bảng): tin đầu reply lệnh, các tin sau gửi tiếp trong chat. */
+  async sendHtmlMessages(chatId, messageId, htmls) {
+    for (let i = 0; i < htmls.length; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, 700));
+      try {
+        await this.client.sendMessage(chatId, {
+          message: htmls[i],
+          parseMode: 'html',
+          ...(i === 0 && messageId ? { replyTo: messageId } : {}),
+        });
+      } catch (error) {
+        Utils.log(`❌ Lỗi gửi bảng danh sách: ${error.message}`);
+      }
     }
   }
 
@@ -2558,32 +3121,35 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   async handleListForwardCommand(chatId, messageId) {
     try {
       const activeRules = Utils.getActiveForwardRules(this.settings);
-      
+
       if (activeRules.length === 0) {
         await this.sendReply(chatId, messageId, '📝 Chưa có rule chuyển tiếp nào được thiết lập.');
         return;
       }
 
-      let message = '📋 **Danh sách rules chuyển tiếp tự động:**\n\n';
-      
+      const columns = [
+        { title: '#', max: 3 },
+        { title: 'Từ nhóm', max: 22 },
+        { title: 'Đến nhóm', max: 22 },
+        { title: 'Trigger', max: 10 },
+        { title: 'Tạo bởi', max: 18 },
+        { title: 'Ngày tạo', max: 20 },
+      ];
+      const rows = [];
       for (let index = 0; index < activeRules.length; index++) {
         const rule = activeRules[index];
-        const createdDate = Utils.formatDate(rule.createdTime);
-        const triggerDisplay = Utils.hasEmoji(rule.trigger) ? rule.trigger : `\`${rule.trigger}\``;
-        
-        // Lấy tên nhóm cho source và destination
-        const sourceGroupInfo = await this.formatGroupInfo(rule.sourceGroupId);
-        const destGroupInfo = await this.formatGroupInfo(rule.destGroupId);
-        
-        message += `**${index + 1}.** 📤 Từ: ${sourceGroupInfo}\n`;
-        message += `   📥 Đến: ${destGroupInfo}\n`;
-        message += `   🔤 Trigger: ${triggerDisplay}\n`;
-        message += `   👤 Tạo bởi: ${rule.createdBy}\n`;
-        message += `   📅 Ngày tạo: ${createdDate}\n\n`;
+        const creator = await this.userCells([rule.createdBy]);
+        rows.push([
+          index + 1,
+          await this.groupCell(rule.sourceGroupId),
+          await this.groupCell(rule.destGroupId),
+          rule.trigger,
+          [creator.names[0], creator.contacts[0]],
+          Utils.formatDate(rule.createdTime),
+        ]);
       }
-
-      await this.sendReply(chatId, messageId, message.trim());
-
+      const messages = Utils.buildTableMessages({ title: '📋 Rules chuyển tiếp tự động', columns, rows });
+      await this.sendHtmlMessages(chatId, messageId, messages);
     } catch (error) {
       Utils.log(`❌ Lỗi khi xử lý /listforward: ${error.message}`);
       await this.sendReply(chatId, messageId, '❌ Có lỗi xảy ra khi xem danh sách forward rules');
@@ -2594,68 +3160,38 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   async handleGroupsCommand(chatId, messageId) {
     try {
       Utils.log('🏢 Lấy danh sách groups...');
-      
-      // Lấy tất cả dialogs (chats) với limit cao hơn
+
       const dialogs = await this.client.getDialogs({ limit: 500 });
-      
-      // Filter chỉ groups và supergroups
-      const groups = dialogs.filter(dialog => {
+      const groups = dialogs.filter((dialog) => {
         const entity = dialog.entity;
         return entity.className === 'Chat' || entity.className === 'Channel';
       });
-      
+
       if (groups.length === 0) {
         await this.sendReply(chatId, messageId, '❌ Không tìm thấy group nào');
         return;
       }
 
-      // Chia groups thành chunks để tránh vượt quá giới hạn 4096 ký tự
-      const chunkSize = 25; // Mỗi chunk 25 groups
-      const chunks = [];
-      
-      for (let i = 0; i < groups.length; i += chunkSize) {
-        chunks.push(groups.slice(i, i + chunkSize));
-      }
-
-      Utils.log(`📊 Tổng ${groups.length} groups, chia thành ${chunks.length} parts`);
-
-      // Gửi header message
-      const headerMsg = `🏢 **Tìm thấy ${groups.length} Groups/Channels**\n📄 Sẽ gửi ${chunks.length} tin nhắn\n\n⏳ Đang gửi...`;
-      await this.sendReply(chatId, messageId, headerMsg);
-
-      // Gửi từng chunk
-      for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
-        const chunk = chunks[chunkIndex];
-        const partNumber = chunkIndex + 1;
-        
-        let groupsList = `📋 **Part ${partNumber}/${chunks.length}** (Groups ${chunkIndex * chunkSize + 1}-${Math.min((chunkIndex + 1) * chunkSize, groups.length)}):\n\n`;
-        
-        chunk.forEach((dialog, index) => {
-          const entity = dialog.entity;
-          const groupName = entity.title || 'Không có tên';
-          const groupId = entity.id.toString();
-          
-          // Format group ID với prefix phù hợp
-          let formattedId;
-          if (entity.className === 'Channel') {
-            formattedId = `-100${groupId}`;
-          } else {
-            formattedId = `-${groupId}`;
-          }
-          
-          const globalIndex = chunkIndex * chunkSize + index + 1;
-          groupsList += `${globalIndex}. **${groupName}**\n`;
-          groupsList += `   ID: \`${formattedId}\`\n\n`;
-        });
-        
-        // Delay nhỏ giữa các tin nhắn để tránh flood
-        if (chunkIndex > 0) {
-          await new Promise(resolve => setTimeout(resolve, 1000));
-        }
-        
-        await this.client.sendMessage(chatId, { message: groupsList.trim() });
-      }
-      
+      const rows = groups.map((dialog, index) => {
+        const entity = dialog.entity;
+        const rawId = entity.id.toString();
+        const formattedId = entity.className === 'Channel' ? `-100${rawId}` : `-${rawId}`;
+        const type = entity.className === 'Channel' ? (entity.megagroup ? 'Siêu nhóm' : 'Kênh') : 'Nhóm';
+        return [index + 1, entity.title || 'Không có tên', formattedId, type];
+      });
+      const columns = [
+        { title: '#', max: 4 },
+        { title: 'Tên nhóm', max: 30 },
+        { title: 'ID', max: 16 },
+        { title: 'Loại', max: 9 },
+      ];
+      const messages = Utils.buildTableMessages({
+        title: `🏢 ${groups.length} Groups/Channels`,
+        columns,
+        rows,
+      });
+      Utils.log(`📊 Tổng ${groups.length} groups, ${messages.length} tin nhắn`);
+      await this.sendHtmlMessages(chatId, messageId, messages);
     } catch (error) {
       Utils.log(`❌ Lỗi khi lấy danh sách groups: ${error.message}`);
       await this.sendReply(chatId, messageId, '❌ Có lỗi khi lấy danh sách groups');
@@ -2729,42 +3265,34 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   async handleAdminListCommand(chatId, messageId) {
     try {
       const adminList = Utils.getAdminList(this.settings);
-      
+
       if (adminList.length === 0) {
         await this.sendReply(chatId, messageId, '📝 Chưa có admin nào được thiết lập');
         return;
       }
 
-      let message = `👑 **Danh sách Admin (${adminList.length}):**\n\n`;
-      
-      // Fetch user info for each admin
+      const columns = [
+        { title: '#', max: 3 },
+        { title: 'Tên', max: 24 },
+        { title: 'Username', max: 33 },
+        { title: 'ID', max: 20 },
+      ];
+      const rows = [];
       for (let i = 0; i < adminList.length; i++) {
-        const userId = adminList[i];
-        try {
-          const user = await this.client.getEntity(parseInt(userId));
-          const firstName = user.firstName || '';
-          const lastName = user.lastName || '';
-          const username = user.username || '';
-          
-          let displayName = `${firstName} ${lastName}`.trim();
-          if (!displayName) displayName = 'Unknown User';
-          
-          message += `${i + 1}. **${displayName}**\n`;
-          if (username) {
-            message += `   @${username}\n`;
-          }
-          message += `   ID: \`${userId}\`\n\n`;
-          
-        } catch (userError) {
-          // Fallback if can't fetch user info
-          message += `${i + 1}. **Unknown User**\n`;
-          message += `   ID: \`${userId}\` (info not available)\n\n`;
-          Utils.log(`⚠️ Không thể lấy thông tin user ${userId}: ${userError.message}`);
-        }
+        const info = await this.resolveUserInfo(adminList[i]);
+        rows.push([
+          i + 1,
+          info.name || '(không rõ)',
+          info.username ? `@${info.username}` : '-',
+          info.id || String(adminList[i]),
+        ]);
       }
-
-      await this.sendReply(chatId, messageId, message.trim());
-
+      const messages = Utils.buildTableMessages({
+        title: `👑 Danh sách Admin (${adminList.length})`,
+        columns,
+        rows,
+      });
+      await this.sendHtmlMessages(chatId, messageId, messages);
     } catch (error) {
       Utils.log(`❌ Lỗi khi xử lý /adlist: ${error.message}`);
       await this.sendReply(chatId, messageId, '❌ Có lỗi xảy ra khi xem danh sách admin');
@@ -4737,8 +5265,24 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   findPic2RuleForSender(chatId, sender, botUser) {
     const rules = Utils.getPic2RulesForGroup(this.settings, chatId);
     return rules.find(
-      (r) => r && r.enabled && Utils.isTargetUser(sender, r.targetUser, botUser)
+      (r) =>
+        r &&
+        r.enabled &&
+        Utils.getPic2RuleTargets(r).some((t) => Utils.isTargetUser(sender, t, botUser))
     );
+  }
+
+  /** Pic2 trả lời ảnh do chính userbot gửi: xóa tin reply sau vài giây (đủ để các bot khác trong nhóm kịp nhận update). */
+  schedulePic2ReplyDelete(chatId, messageId, delayMs = 1000) {
+    if (!messageId) return;
+    setTimeout(async () => {
+      try {
+        await this.client.deleteMessages(chatId, [messageId], { revoke: true });
+        Utils.log(`🗑️ Pic2: đã xóa tin "x" ${chatId}/${messageId}`);
+      } catch (error) {
+        Utils.log(`⚠️ Pic2: không xóa được tin "x" ${chatId}/${messageId}: ${error.message}`);
+      }
+    }, delayMs);
   }
 
   /** Gửi reply pic2 cho một tin ảnh (dùng chung event + setforward) */
@@ -4775,16 +5319,20 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       return false;
     }
 
-    const pic2Key = `pic2_${chatId}_${message.id}`;
-    if (this.processedMessages.has(pic2Key)) {
+    const pic2Keys = Utils.getAlternateGroupIds(chatId).map((gid) => `pic2_${gid}_${message.id}`);
+    if (pic2Keys.some((k) => this.processedMessages.has(k))) {
       return false;
     }
-    this.processedMessages.set(pic2Key, Date.now());
+    for (const k of pic2Keys) this.processedMessages.set(k, Date.now());
 
-    await this.client.sendMessage(chatId, {
+    const replySent = await this.client.sendMessage(chatId, {
       message: pic2Config.replyMessage,
       replyTo: message.id,
     });
+    const myId = Utils.normalizeUserId(me?.id);
+    if (myId && Utils.normalizeUserId(sender.id) === myId) {
+      this.schedulePic2ReplyDelete(chatId, replySent?.id);
+    }
 
     const userDisplay = sender.username ? `@${sender.username}` : `ID: ${Utils.normalizeUserId(sender.id)}`;
     const via = options.forceBot ? ' (setforward)' : '';
@@ -4855,6 +5403,424 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       await this.applyPic2Reply(message);
     } catch (error) {
       Utils.log(`❌ Lỗi khi xử lý pic2: ${error.message}`);
+    }
+  }
+
+  // ——— Pic3 / Pic4: ảnh từ nhóm A → nhóm B sau khi AI xác nhận loại ảnh ———
+
+  picKind(kindKey) {
+    return PIC_FORWARD_KINDS[kindKey];
+  }
+
+  picFwdGroupKey(kind, groupId) {
+    return Object.keys(this.settings[kind.settingsKey] || {}).find((gid) =>
+      Utils.getAlternateGroupIds(groupId).includes(gid)
+    );
+  }
+
+  async handlePicFwdCommand(kindKey, args, chatId, messageId) {
+    const kind = this.picKind(kindKey);
+    const c = kind.cmd;
+    const action = (args[0] || '').toLowerCase();
+    if (!action || action === 'help') {
+      await this.sendReply(
+        chatId,
+        messageId,
+        [
+          `${kind.emoji} ${kind.label} (👑 admin): ảnh ${kind.what} từ nhóm A sang nhóm B`,
+          `/${c} on [nhóm A] [nhóm B] [id1,id2,@user] [caption riêng]`,
+          `/${c} list [nhóm A]`,
+          `/${c} off [nhóm A] [ruleId|số]  |  /${c} off all [nhóm A]`,
+          `/${c} add [nhóm A] [ruleId|số] [id1,id2,@user] — thêm id vào rule (giữ số thứ tự trong ngày)`,
+          `/${c} del [nhóm A] [ruleId|số] [id1,id2,@user] — bớt id khỏi rule`,
+          `Chỉ id được phép gửi ảnh ở nhóm A mới được xét. AI xem ảnh là ${kind.what} mới gửi.`,
+          ...(kind.acceptsText
+            ? [`Cũng xét tin text là ${kind.textWhat} (số TK + ngân hàng + tên chủ TK): AI xác nhận thì gửi lại nguyên văn.`]
+            : []),
+          'Caption gửi sang B = caption gốc + caption riêng + số thứ tự (#N, reset về 1 lúc 0h giờ VN mỗi ngày). Gửi xong thả ❤ vào tin ở nhóm A.',
+        ].join('\n')
+      );
+      return;
+    }
+    const rest = args.slice(1);
+    if (action === 'on') return this.handlePicFwdOnCommand(kindKey, rest, chatId, messageId);
+    if (action === 'off') return this.handlePicFwdOffCommand(kindKey, rest, chatId, messageId);
+    if (action === 'list') return this.handlePicFwdListCommand(kindKey, rest, chatId, messageId);
+    if (action === 'add' || action === 'del') {
+      return this.handlePicFwdEditIdsCommand(kindKey, action, rest, chatId, messageId);
+    }
+    await this.sendReply(chatId, messageId, `❗ Gõ /${c} để xem hướng dẫn, hoặc: /${c} on | off | list | add | del`);
+  }
+
+  /** /picN add|del [nhóm A] [ruleId|số] [id1,id2,@user] — sửa danh sách id, giữ nguyên số thứ tự */
+  async handlePicFwdEditIdsCommand(kindKey, action, args, chatId, messageId) {
+    const kind = this.picKind(kindKey);
+    const usage = `❗ /${kind.cmd} ${action} [nhóm A] [ruleId|số] [id1,id2,@user]`;
+    const [groupId, selector, idsRaw] = args;
+    if (!groupId || !/^-?\d+$/.test(groupId) || !selector || !idsRaw) {
+      await this.sendReply(chatId, messageId, usage);
+      return;
+    }
+    const ids = Utils.parsePic3Ids(idsRaw);
+    if (ids.error) {
+      await this.sendReply(chatId, messageId, `❌ ${ids.error}\n${usage}`);
+      return;
+    }
+    const key = this.picFwdGroupKey(kind, groupId);
+    const rules = key ? this.settings[kind.settingsKey][key] : null;
+    if (!Array.isArray(rules) || !rules.length) {
+      await this.sendReply(chatId, messageId, `❌ Không có rule ${kind.cmd} cho nhóm \`${groupId}\``);
+      return;
+    }
+    let rule = rules.find((r) => r.id === selector);
+    if (!rule && /^\d+$/.test(selector)) rule = rules[parseInt(selector, 10) - 1];
+    if (!rule) {
+      await this.sendReply(chatId, messageId, `❌ Không thấy rule \`${selector}\` trong nhóm \`${groupId}\``);
+      return;
+    }
+
+    const current = Array.isArray(rule.allowed) ? rule.allowed : [];
+    if (action === 'add') {
+      const have = new Set(current.map((t) => t.toLowerCase()));
+      const added = ids.allowed.filter((t) => !have.has(t.toLowerCase()));
+      rule.allowed = [...current, ...added];
+      Utils.saveSettings(this.settings);
+      await this.sendReply(
+        chatId,
+        messageId,
+        `✅ Rule \`${rule.id}\`: thêm ${added.length ? added.join(', ') : '(không có id mới)'}\nId được phép: ${rule.allowed.join(', ')}`
+      );
+      return;
+    }
+
+    const drop = new Set(ids.allowed.map((t) => t.toLowerCase()));
+    const kept = current.filter((t) => !drop.has(t.toLowerCase()));
+    if (!kept.length) {
+      await this.sendReply(
+        chatId,
+        messageId,
+        `❌ Không thể bỏ hết id. Dùng /${kind.cmd} off ${groupId} ${rule.id} nếu muốn xoá rule`
+      );
+      return;
+    }
+    const removed = current.length - kept.length;
+    rule.allowed = kept;
+    Utils.saveSettings(this.settings);
+    await this.sendReply(
+      chatId,
+      messageId,
+      `✅ Rule \`${rule.id}\`: bỏ ${removed} id\nId được phép: ${rule.allowed.join(', ')}`
+    );
+  }
+
+  async handlePicFwdOnCommand(kindKey, args, chatId, messageId) {
+    const kind = this.picKind(kindKey);
+    const parsed = Utils.parsePic3OnArgs(args);
+    if (parsed.error) {
+      await this.sendReply(
+        chatId,
+        messageId,
+        `❌ ${parsed.error}\n/${kind.cmd} on [nhóm A] [nhóm B] [id1,id2,@user] [caption riêng]`
+      );
+      return;
+    }
+    if (!config.openaiApiKey) {
+      await this.sendReply(chatId, messageId, `❌ Thiếu OPENAI_API_KEY trong .env nên không kiểm tra được ảnh ${kind.what}`);
+      return;
+    }
+    if (!this.settings[kind.settingsKey]) this.settings[kind.settingsKey] = {};
+    const list = this.settings[kind.settingsKey][parsed.sourceGroupId] || [];
+    const rule = {
+      id: Utils.newPic2RuleId(),
+      enabled: true,
+      destGroupId: parsed.destGroupId,
+      allowed: parsed.allowed,
+      caption: parsed.caption,
+      counter: 0,
+    };
+    list.push(rule);
+    this.settings[kind.settingsKey][parsed.sourceGroupId] = list;
+    Utils.saveSettings(this.settings);
+    await this.sendReply(
+      chatId,
+      messageId,
+      [
+        `✅ Đã thêm rule ${kind.cmd}`,
+        `Nhóm A: \`${parsed.sourceGroupId}\``,
+        `Nhóm B: \`${parsed.destGroupId}\``,
+        `Id được phép: ${parsed.allowed.join(', ')}`,
+        `Caption riêng: ${parsed.caption || '(không)'}`,
+        `Rule ID: \`${rule.id}\``,
+      ].join('\n')
+    );
+    Utils.log(`🟢 ${kind.label} thêm rule ${rule.id}: ${parsed.sourceGroupId} → ${parsed.destGroupId}`);
+  }
+
+  async handlePicFwdOffCommand(kindKey, args, chatId, messageId) {
+    const kind = this.picKind(kindKey);
+    const isAll = (args[0] || '').toLowerCase() === 'all';
+    const groupId = isAll ? args[1] : args[0];
+    const selector = isAll ? null : args[1] || null;
+    if (!groupId || !/^-?\d+$/.test(groupId)) {
+      await this.sendReply(
+        chatId,
+        messageId,
+        `❗ /${kind.cmd} off [nhóm A] [ruleId|số]  hoặc  /${kind.cmd} off all [nhóm A]`
+      );
+      return;
+    }
+    const key = this.picFwdGroupKey(kind, groupId);
+    const rules = key ? this.settings[kind.settingsKey][key] : null;
+    if (!Array.isArray(rules) || !rules.length) {
+      await this.sendReply(chatId, messageId, `❌ Không có rule ${kind.cmd} cho nhóm \`${groupId}\``);
+      return;
+    }
+    if (!selector) {
+      delete this.settings[kind.settingsKey][key];
+      Utils.saveSettings(this.settings);
+      await this.sendReply(chatId, messageId, `✅ Đã xóa toàn bộ ${kind.cmd} của nhóm \`${groupId}\``);
+      return;
+    }
+    let idx = rules.findIndex((r) => r.id === selector);
+    if (idx === -1 && /^\d+$/.test(selector)) {
+      const n = parseInt(selector, 10);
+      if (n >= 1 && n <= rules.length) idx = n - 1;
+    }
+    if (idx === -1) {
+      await this.sendReply(chatId, messageId, `❌ Không thấy rule \`${selector}\` trong nhóm \`${groupId}\``);
+      return;
+    }
+    rules.splice(idx, 1);
+    if (!rules.length) delete this.settings[kind.settingsKey][key];
+    Utils.saveSettings(this.settings);
+    await this.sendReply(chatId, messageId, `✅ Đã xóa rule ${kind.cmd} trong nhóm \`${groupId}\``);
+  }
+
+  async handlePicFwdListCommand(kindKey, args, chatId, messageId) {
+    const kind = this.picKind(kindKey);
+    try {
+      let entries = Object.entries(this.settings[kind.settingsKey] || {}).filter(
+        ([, rules]) => Array.isArray(rules) && rules.length
+      );
+      if (args[0]) {
+        const alts = Utils.getAlternateGroupIds(args[0]);
+        entries = entries.filter(([gid]) => alts.includes(gid));
+      }
+      if (!entries.length) {
+        await this.sendReply(chatId, messageId, `📝 Chưa có cấu hình ${kind.cmd} nào`);
+        return;
+      }
+      const columns = [
+        { title: '#', max: 3 },
+        { title: 'Rule', max: 8 },
+        { title: 'Nhóm B', max: 22 },
+        { title: 'Người dùng', max: 18 },
+        { title: 'User / ID', max: 50 },
+        { title: 'Caption', max: 18 },
+        { title: 'Hôm nay', max: 8 },
+      ];
+      const blocks = [];
+      for (const [gid, rules] of entries) {
+        const groupName = await this.getGroupName(gid);
+        const rows = [];
+        for (let i = 0; i < rules.length; i++) {
+          const r = rules[i];
+          const users = await this.userCells(r.allowed || []);
+          rows.push([
+            i + 1,
+            r.id,
+            await this.groupCell(r.destGroupId),
+            users.names,
+            users.contacts,
+            r.caption || '-',
+            Utils.picFwdCounterToday(r),
+          ]);
+        }
+        blocks.push(
+          ...Utils.buildTableMessages({
+            title: `${kind.emoji} ${kind.label} | Nhóm A: ${groupName} (${gid})`,
+            columns,
+            rows,
+          })
+        );
+      }
+      await this.sendHtmlMessages(chatId, messageId, Utils.packHtmlBlocks(blocks));
+    } catch (error) {
+      Utils.log(`❌ Lỗi list ${kind.cmd}: ${error.message}`);
+      await this.sendReply(chatId, messageId, '❌ Có lỗi xảy ra khi xem danh sách');
+    }
+  }
+
+  async checkPicFwdMessages(message) {
+    for (const kindKey of Object.keys(PIC_FORWARD_KINDS)) {
+      await this.checkPicFwdMessage(kindKey, message);
+    }
+  }
+
+  async checkPicFwdMessage(kindKey, message) {
+    const kind = this.picKind(kindKey);
+    try {
+      const all = this.settings[kind.settingsKey];
+      if (!all || !Object.keys(all).length) return;
+      const isPhoto = Utils.hasPhoto(message);
+      if (!isPhoto) {
+        if (!kind.acceptsText) return;
+        if (!Utils.looksLikeTransferInfoText(message.message || message.text || '')) return;
+      }
+      const chatId = Utils.getMessageChatId(message);
+      if (!chatId) return;
+      if (message.out && this.isPicFwdOutbound(chatId)) return;
+      const rules = Utils.getPicFwdRulesForGroup(this.settings, kind.settingsKey, chatId).filter(
+        (r) => r && r.enabled
+      );
+      if (!rules.length) return;
+      if (Utils.shouldSkipPic2DueToCaption(message)) return;
+
+      const sender = await this.resolvePic2Sender(message);
+      if (!sender) return;
+      const me = await this.getMeCached();
+      const rule = rules.find((r) =>
+        (r.allowed || []).some((token) => Utils.isTargetUser(sender, token, me))
+      );
+      if (!rule) return;
+
+      const key = `${kindKey}_${chatId}_${message.id}`;
+      if (this.processedMessages.has(key)) return;
+      this.processedMessages.set(key, Date.now());
+
+      const prev = this.picFwdQueues.get(rule.id) || Promise.resolve();
+      const job = prev
+        .catch(() => {})
+        .then(() =>
+          isPhoto
+            ? this.forwardPicFwdPhoto(kindKey, message, chatId, rule)
+            : this.forwardPicFwdText(kindKey, message, chatId, rule)
+        );
+      this.picFwdQueues.set(rule.id, job);
+      await job;
+      if (this.picFwdQueues.get(rule.id) === job) this.picFwdQueues.delete(rule.id);
+    } catch (error) {
+      Utils.log(`❌ Lỗi ${kind.cmd}: ${error.message}`);
+    }
+  }
+
+  async forwardPicFwdPhoto(kindKey, message, chatId, rule) {
+    const kind = this.picKind(kindKey);
+    let buffer = null;
+    try {
+      buffer = await this.client.downloadMedia(message, {});
+    } catch (error) {
+      Utils.log(`⚠️ ${kind.label} không tải được ảnh ${chatId}/${message.id}: ${error.message}`);
+      return;
+    }
+    if (!Buffer.isBuffer(buffer) || !buffer.length) return;
+
+    let mime = 'image/jpeg';
+    const docMime = message?.media?.document?.mimeType;
+    if (docMime && String(docMime).startsWith('image/')) mime = docMime;
+
+    const verdict = await kind.classify({
+      apiKey: config.openaiApiKey,
+      model: config.openaiModel,
+      imageBuffer: buffer,
+      mime,
+    });
+    if (verdict !== true) {
+      Utils.log(
+        verdict === false
+          ? `⏭️ ${kind.label}: ảnh ${chatId}/${message.id} không phải ${kind.what}`
+          : `⚠️ ${kind.label}: không phân loại được ảnh ${chatId}/${message.id}, không gửi`
+      );
+      return;
+    }
+
+    const seq = Utils.nextPicFwdSeq(rule);
+    const caption = Utils.buildPic3Caption(message.message || message.text || '', rule.caption, seq);
+    let sentMessage = null;
+    try {
+      const { CustomFile } = require('telegram/client/uploads');
+      const ext = mime.split('/')[1] || 'jpg';
+      const file = new CustomFile(`${kind.cmd}.${ext}`, buffer.length, '', buffer);
+      this.markPicFwdOutbound(rule.destGroupId);
+      sentMessage = await this.client.sendFile(rule.destGroupId, { file, caption });
+      this.markPicFwdOutbound(rule.destGroupId);
+    } catch (error) {
+      Utils.log(`❌ ${kind.label} không gửi được sang ${rule.destGroupId}: ${error.message}`);
+      return;
+    }
+
+    Utils.commitPicFwdSeq(rule, seq);
+    Utils.saveSettings(this.settings);
+    Utils.log(`${kind.emoji} ${kind.label} #${seq}: ${chatId}/${message.id} → ${rule.destGroupId}`);
+    await this.reactHeart(chatId, message.id);
+
+    const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
+    if (sentId) {
+      try {
+        await this.triggerPic2ForForwardedPhotos(rule.destGroupId, [sentId]);
+      } catch (error) {
+        Utils.log(`⚠️ ${kind.label}: không kích được Pic2 ở ${rule.destGroupId}: ${error.message}`);
+      }
+    }
+  }
+
+  async forwardPicFwdText(kindKey, message, chatId, rule) {
+    const kind = this.picKind(kindKey);
+    const text = String(message.message || message.text || '').trim();
+    if (!text) return;
+
+    const verdict = await kind.classifyText({
+      apiKey: config.openaiApiKey,
+      model: config.openaiModel,
+      text,
+    });
+    if (verdict !== true) {
+      Utils.log(
+        verdict === false
+          ? `⏭️ ${kind.label}: tin text ${chatId}/${message.id} không phải ${kind.textWhat}`
+          : `⚠️ ${kind.label}: không phân loại được tin text ${chatId}/${message.id}, không gửi`
+      );
+      return;
+    }
+
+    const seq = Utils.nextPicFwdSeq(rule);
+    const body = Utils.buildPic3Caption(text, rule.caption, seq, 4096);
+    try {
+      this.markPicFwdOutbound(rule.destGroupId);
+      await this.client.sendMessage(rule.destGroupId, { message: body });
+      this.markPicFwdOutbound(rule.destGroupId);
+    } catch (error) {
+      Utils.log(`❌ ${kind.label} không gửi được text sang ${rule.destGroupId}: ${error.message}`);
+      return;
+    }
+
+    Utils.commitPicFwdSeq(rule, seq);
+    Utils.saveSettings(this.settings);
+    Utils.log(`${kind.emoji} ${kind.label} #${seq} (text): ${chatId}/${message.id} → ${rule.destGroupId}`);
+    await this.reactHeart(chatId, message.id);
+  }
+
+  markPicFwdOutbound(destGroupId) {
+    const until = Date.now() + 10000;
+    for (const gid of Utils.getAlternateGroupIds(destGroupId)) this.picFwdOutboundUntil.set(gid, until);
+  }
+
+  isPicFwdOutbound(chatId) {
+    const now = Date.now();
+    return Utils.getAlternateGroupIds(chatId).some((gid) => (this.picFwdOutboundUntil.get(gid) || 0) > now);
+  }
+
+  async reactHeart(chatId, messageId) {
+    try {
+      await this.client.invoke(
+        new Api.messages.SendReaction({
+          peer: await this.client.getInputEntity(chatId),
+          msgId: messageId,
+          reaction: [new Api.ReactionEmoji({ emoticon: '❤' })],
+        })
+      );
+    } catch (error) {
+      Utils.log(`⚠️ Không thả tim được ${chatId}/${messageId}: ${error.message}`);
     }
   }
 
@@ -5416,20 +6382,34 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         await this.sendReply(chatId, messageId, '📋 Chưa gắn nhóm khách nào.');
         return;
       }
-      const lines = ['📋 Hỏi thẻ và giá OKX', ''];
+      const columns = [
+        { title: '#', max: 3 },
+        { title: 'Nhóm khách', max: 22 },
+        { title: 'Nhóm báo giá (thẻ)', max: 22 },
+        { title: 'Giá OKX', max: 7 },
+        { title: 'Tag', max: 18 },
+        { title: 'User / ID', max: 50 },
+      ];
+      const rows = [];
+      let n = 0;
       for (const customerId of keys) {
         const rec = customers[customerId];
         const deskId = rec.deskGroupId;
         const tagged = await this.prepareDeskMentions(deskId);
-        const mentions = tagged.length
-          ? tagged.map((user) => this.mentionLabel(user)).join(', ')
-          : '(không tag)';
-        const price = rec.priceEnabled === true ? 'BẬT' : 'TẮT';
-        lines.push(`Khách \`${customerId}\` → thẻ \`${deskId}\``);
-        lines.push(`Giá OKX: ${price}`);
-        lines.push(`Tag: ${mentions}`);
+        const refs = tagged.length ? tagged : this.settings.rateDesk?.desks?.[deskId]?.mentions || [];
+        const users = await this.userCells(refs);
+        n += 1;
+        rows.push([
+          n,
+          await this.groupCell(customerId),
+          await this.groupCell(deskId),
+          rec.priceEnabled === true ? 'BẬT' : 'TẮT',
+          refs.length ? users.names : '(không tag)',
+          refs.length ? users.contacts : '',
+        ]);
       }
-      await this.sendReply(chatId, messageId, lines.join('\n'));
+      const messages = Utils.buildTableMessages({ title: '📋 Hỏi thẻ và giá OKX', columns, rows });
+      await this.sendHtmlMessages(chatId, messageId, messages);
       return;
     }
 
