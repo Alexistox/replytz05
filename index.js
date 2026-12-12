@@ -2035,7 +2035,7 @@ Mỗi \`/pic2 on\` **thêm** rule mới trong nhóm (không ghi đè). Sau khi t
         { title: '#', max: 3 },
         { title: 'Rule', max: 8 },
         { title: 'Người dùng', max: 18 },
-        { title: 'User / ID', max: 26 },
+        { title: 'User / ID', max: 50 },
         { title: 'Reply', max: 22 },
         { title: 'TT', max: 3 },
       ];
@@ -2418,7 +2418,7 @@ Xem danh sách:
         const columns = [
           { title: '#', max: 3 },
           { title: 'Người dùng', max: 22 },
-          { title: 'User / ID', max: 28 },
+          { title: 'User / ID', max: 50 },
         ];
         const blocks = [];
         for (const [gid, users] of entries) {
@@ -3226,8 +3226,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       const columns = [
         { title: '#', max: 3 },
         { title: 'Tên', max: 24 },
-        { title: 'Username', max: 20 },
-        { title: 'ID', max: 14 },
+        { title: 'Username', max: 33 },
+        { title: 'ID', max: 20 },
       ];
       const rows = [];
       for (let i = 0; i < adminList.length; i++) {
@@ -5550,7 +5550,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         { title: 'Rule', max: 8 },
         { title: 'Nhóm B', max: 22 },
         { title: 'Người dùng', max: 18 },
-        { title: 'User / ID', max: 26 },
+        { title: 'User / ID', max: 50 },
         { title: 'Caption', max: 18 },
         { title: 'Hôm nay', max: 8 },
       ];
@@ -6313,7 +6313,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         { title: 'Nhóm báo giá (thẻ)', max: 22 },
         { title: 'Giá OKX', max: 7 },
         { title: 'Tag', max: 18 },
-        { title: 'User / ID', max: 26 },
+        { title: 'User / ID', max: 50 },
       ];
       const rows = [];
       let n = 0;
