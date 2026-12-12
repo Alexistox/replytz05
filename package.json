@@ -10,6 +10,7 @@
     "test-ai": "node test-ai.js",
     "test-duplicate": "node test-duplicate.js",
     "test-pic3": "node test-pic3.js",
+    "test-storage": "node test-storage.js",
     "control": "node control-cli.js"
   },
   "dependencies": {
