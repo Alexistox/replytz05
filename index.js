@@ -1609,8 +1609,8 @@ Tin định dạng giao dịch ngân hàng không dùng làm biểu thức.
 /pic2 off all -1001234567890
 
 **Commands - Pic3 (QR ngân hàng VN nhóm A → nhóm B, 👑 admin):**
-/pic3 on [nhóm A] [nhóm B] [id1,id2,@user] [caption riêng] — Id được phép gửi ảnh ở nhóm A (cách nhau dấu phẩy, không dấu cách). AI xem ảnh là QR ngân hàng VN mới gửi sang B, caption = caption gốc + caption riêng + số thứ tự (#N). Pic3 cũng nhận tin **text** thông tin chuyển khoản (số TK + ngân hàng + tên chủ TK, giống tin /qr on tạo QR): AI xác nhận thì gửi lại nguyên văn + caption riêng + #N. Gửi xong bot thả tim ❤ vào tin ở nhóm A
-/pic3 add [nhóm A] [ruleId|số] [id1,id2,@user] — Thêm id vào rule đã có (giữ số thứ tự)
+/pic3 on [nhóm A] [nhóm B] [id1,id2,@user] [caption riêng] — Id được phép gửi ảnh ở nhóm A (cách nhau dấu phẩy, không dấu cách). AI xem ảnh là QR ngân hàng VN mới gửi sang B, caption = caption gốc + caption riêng + số thứ tự (#N, tự reset về 1 lúc 0h giờ Việt Nam). Pic3 cũng nhận tin **text** thông tin chuyển khoản (số TK + ngân hàng + tên chủ TK, giống tin /qr on tạo QR): AI xác nhận thì gửi lại nguyên văn + caption riêng + #N. Gửi xong bot thả tim ❤ vào tin ở nhóm A
+/pic3 add [nhóm A] [ruleId|số] [id1,id2,@user] — Thêm id vào rule đã có (giữ số thứ tự trong ngày)
 /pic3 del [nhóm A] [ruleId|số] [id1,id2,@user] — Bớt id khỏi rule
 /pic3 list [nhóm A] — Liệt kê rule
 /pic3 off [nhóm A] [ruleId|số] hoặc /pic3 off all [nhóm A] — Xóa rule
@@ -5366,13 +5366,13 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           `/${c} on [nhóm A] [nhóm B] [id1,id2,@user] [caption riêng]`,
           `/${c} list [nhóm A]`,
           `/${c} off [nhóm A] [ruleId|số]  |  /${c} off all [nhóm A]`,
-          `/${c} add [nhóm A] [ruleId|số] [id1,id2,@user] — thêm id vào rule (giữ số thứ tự)`,
+          `/${c} add [nhóm A] [ruleId|số] [id1,id2,@user] — thêm id vào rule (giữ số thứ tự trong ngày)`,
           `/${c} del [nhóm A] [ruleId|số] [id1,id2,@user] — bớt id khỏi rule`,
           `Chỉ id được phép gửi ảnh ở nhóm A mới được xét. AI xem ảnh là ${kind.what} mới gửi.`,
           ...(kind.acceptsText
             ? [`Cũng xét tin text là ${kind.textWhat} (số TK + ngân hàng + tên chủ TK): AI xác nhận thì gửi lại nguyên văn.`]
             : []),
-          'Caption gửi sang B = caption gốc + caption riêng + số thứ tự (#N). Gửi xong thả ❤ vào tin ở nhóm A.',
+          'Caption gửi sang B = caption gốc + caption riêng + số thứ tự (#N, reset về 1 lúc 0h giờ VN mỗi ngày). Gửi xong thả ❤ vào tin ở nhóm A.',
         ].join('\n')
       );
       return;
@@ -5552,7 +5552,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         { title: 'Người dùng', max: 18 },
         { title: 'User / ID', max: 26 },
         { title: 'Caption', max: 18 },
-        { title: 'Đã gửi', max: 6 },
+        { title: 'Hôm nay', max: 8 },
       ];
       const blocks = [];
       for (const [gid, rules] of entries) {
@@ -5568,7 +5568,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             users.names,
             users.contacts,
             r.caption || '-',
-            r.counter || 0,
+            Utils.picFwdCounterToday(r),
           ]);
         }
         blocks.push(
@@ -5669,7 +5669,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       return;
     }
 
-    const seq = (Number(rule.counter) || 0) + 1;
+    const seq = Utils.nextPicFwdSeq(rule);
     const caption = Utils.buildPic3Caption(message.message || message.text || '', rule.caption, seq);
     try {
       const { CustomFile } = require('telegram/client/uploads');
@@ -5683,7 +5683,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       return;
     }
 
-    rule.counter = seq;
+    Utils.commitPicFwdSeq(rule, seq);
     Utils.saveSettings(this.settings);
     Utils.log(`${kind.emoji} ${kind.label} #${seq}: ${chatId}/${message.id} → ${rule.destGroupId}`);
     await this.reactHeart(chatId, message.id);
@@ -5708,7 +5708,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       return;
     }
 
-    const seq = (Number(rule.counter) || 0) + 1;
+    const seq = Utils.nextPicFwdSeq(rule);
     const body = Utils.buildPic3Caption(text, rule.caption, seq, 4096);
     try {
       this.markPicFwdOutbound(rule.destGroupId);
@@ -5719,7 +5719,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       return;
     }
 
-    rule.counter = seq;
+    Utils.commitPicFwdSeq(rule, seq);
     Utils.saveSettings(this.settings);
     Utils.log(`${kind.emoji} ${kind.label} #${seq} (text): ${chatId}/${message.id} → ${rule.destGroupId}`);
     await this.reactHeart(chatId, message.id);

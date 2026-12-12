@@ -1097,6 +1097,27 @@ class Utils {
   }
 
   /** Caption gốc + caption riêng + số thứ tự (luôn có số thứ tự). Giới hạn 1024 ký tự của Telegram. */
+  /** Ngày theo giờ Việt Nam (YYYY-MM-DD), dùng để reset số thứ tự Pic3/Pic4 lúc 0h. */
+  static vnDateKey(now = Date.now()) {
+    return new Date(Number(now) + 7 * 3600 * 1000).toISOString().slice(0, 10);
+  }
+
+  /** Số thứ tự đã dùng trong ngày VN hiện tại (0 nếu rule chưa gửi gì hôm nay). */
+  static picFwdCounterToday(rule, now = Date.now()) {
+    if (!rule) return 0;
+    if (rule.counterDate && rule.counterDate !== Utils.vnDateKey(now)) return 0;
+    return Number(rule.counter) || 0;
+  }
+
+  static nextPicFwdSeq(rule, now = Date.now()) {
+    return Utils.picFwdCounterToday(rule, now) + 1;
+  }
+
+  static commitPicFwdSeq(rule, seq, now = Date.now()) {
+    rule.counter = seq;
+    rule.counterDate = Utils.vnDateKey(now);
+  }
+
   static buildPic3Caption(original, custom, seq, maxLen = 1024) {
     const tail = `#${seq}`;
     const head = [original, custom]

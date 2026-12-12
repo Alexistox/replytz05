@@ -65,4 +65,15 @@ const cap4096 = Utils.buildPic3Caption(longText, 'cap', 7, 4096);
 assert.ok(cap4096.length <= 4096 && cap4096.endsWith('#7'));
 assert.ok(Utils.buildPic3Caption(longText, 'cap', 7).length <= 1024);
 
+const d1 = Date.UTC(2026, 11, 12, 16, 59, 0);
+const d2 = Date.UTC(2026, 11, 12, 17, 0, 1);
+assert.strictEqual(Utils.vnDateKey(d1), '2026-12-12');
+assert.strictEqual(Utils.vnDateKey(d2), '2026-12-13');
+const rr = { counter: 5 };
+assert.strictEqual(Utils.nextPicFwdSeq(rr, d1), 6, 'rule cũ chưa có counterDate → coi là hôm nay, đếm tiếp');
+Utils.commitPicFwdSeq(rr, 6, d1);
+assert.strictEqual(rr.counterDate, '2026-12-12');
+assert.strictEqual(Utils.nextPicFwdSeq(rr, d1), 7);
+assert.strictEqual(Utils.nextPicFwdSeq(rr, d2), 1, 'qua 0h VN reset');
+assert.strictEqual(Utils.picFwdCounterToday(rr, d2), 0);
 console.log('pic3 tests OK');
