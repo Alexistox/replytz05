@@ -830,40 +830,9 @@ class Wf4Runner extends WfRunner {
       }
     }
 
-    flat = await this.getButtons(msg);
-    if (findButton(flat, BTN.editTxMenu)) {
-      await this.notify(controlChatId, '👆 Chỉnh sửa giao dịch…', replyTo);
-      msg = await this.clickButton(msg, BTN.editTxMenu, peer);
-      await sleep(800);
-      msg = (await this.getLatestMessage(peer)) || msg;
-      flat = await this.getButtons(msg);
-    }
-
-    // Chờ nút Chỉnh Giao Dịch xuất hiện (keyboard cập nhật chậm)
-    for (let i = 0; i < 6; i++) {
-      flat = await this.getButtons(msg);
-      if (findButton(flat, BTN.editTx)) break;
-      const found = await this.findMessageWithButtons(peer, (_m, f) =>
-        !!findButton(f, BTN.editTx)
-      );
-      if (found) {
-        msg = found;
-        break;
-      }
-      await sleep(700);
-      msg = (await this.getLatestMessage(peer)) || msg;
-    }
-
-    flat = await this.getButtons(msg);
-    if (!findButton(flat, BTN.editTx)) {
-      throw new Error(
-        `Không tìm thấy button Chỉnh Giao Dịch sau khi chọn TK.\nHiện có:\n${flat.map((b, i) => `${i + 1}. ${b.text}`).join('\n') || '(không có)'}`
-      );
-    }
-
-    await this.notify(controlChatId, '👆 Chỉnh giao dịch…', replyTo);
-    msg = await this.clickButton(msg, BTN.editTx, peer);
-    await sleep(1000);
+    // «Chỉnh sửa GD» có thể vào thẳng list — không bắt buộc bước «Chỉnh Giao Dịch»
+    msg = await this.enterEditTxFromAccountMenu(msg, peer, controlChatId, replyTo);
+    await sleep(500);
     msg = (await this.ensureTxList(msg, peer)) || msg;
     return msg;
   }
