@@ -70,6 +70,8 @@ module.exports = {
     aiProvider: null, // override runtime: openai|claude|grok (null = dùng env)
     aiModel: null,
     pic2Settings: {}, // Pic2: { [groupId]: [ { id, enabled, targetUser, replyMessage }, ... ] }
+    pic3Settings: {}, // Pic3: { [groupA]: [ { id, enabled, destGroupId, allowed[], caption, counter }, ... ] }
+    pic4Settings: {}, // Pic4: cùng cấu trúc pic3 (bill chuyển khoản VND)
     forwardRules: [], // Rules cho auto forward: { sourceGroupId, destGroupId, trigger, createdBy, createdTime, status }
     mirrorTriggers: {}, // Mirror 1/2/3: { [groupBId]: [userId, ...] } — chỉ user trong list mới mirror về A
     copyAllWatermark: {}, // /copyall & /newcopy: { "sourceId_destId": lastMessageId }

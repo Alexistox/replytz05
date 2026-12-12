@@ -919,6 +919,21 @@ class Utils {
     return Array.from(alts);
   }
 
+  /** Mọi id/@user của một rule pic2: targetUser (rule cũ) + extraTargets (thêm bằng /pic2 add). */
+  static getPic2RuleTargets(rule) {
+    const out = [];
+    const seen = new Set();
+    const push = (t) => {
+      const s = String(t == null ? '' : t).trim();
+      if (!s || seen.has(s.toLowerCase())) return;
+      seen.add(s.toLowerCase());
+      out.push(s);
+    };
+    push(rule?.targetUser);
+    if (Array.isArray(rule?.extraTargets)) rule.extraTargets.forEach(push);
+    return out;
+  }
+
   static getPic2RulesForGroup(settings, groupId) {
     if (!settings?.pic2Settings) return [];
     for (const gid of Utils.getAlternateGroupIds(groupId)) {
@@ -928,6 +943,350 @@ class Utils {
       if (raw && typeof raw === 'object' && raw.targetUser != null) return [raw];
     }
     return [];
+  }
+
+  // ================== BẢNG DANH SÁCH (monospace) ==================
+
+  static escapeHtml(text) {
+    return String(text == null ? '' : text)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  /** Độ rộng hiển thị trong ô monospace (CJK/emoji rộng 2, dấu kết hợp 0). */
+  static displayWidth(text) {
+    let w = 0;
+    for (const ch of String(text == null ? '' : text).normalize('NFC')) {
+      const cp = ch.codePointAt(0);
+      if (cp === 0x200d || cp === 0xfe0f || (cp >= 0x300 && cp <= 0x36f)) continue;
+      const wide =
+        (cp >= 0x1100 && cp <= 0x115f) ||
+        (cp >= 0x2e80 && cp <= 0xa4cf) ||
+        (cp >= 0xac00 && cp <= 0xd7a3) ||
+        (cp >= 0xf900 && cp <= 0xfaff) ||
+        (cp >= 0xfe30 && cp <= 0xfe6f) ||
+        (cp >= 0xff00 && cp <= 0xff60) ||
+        (cp >= 0xffe0 && cp <= 0xffe6) ||
+        (cp >= 0x1f300 && cp <= 0x1faff) ||
+        (cp >= 0x20000 && cp <= 0x3fffd);
+      w += wide ? 2 : 1;
+    }
+    return w;
+  }
+
+  static truncateDisplay(text, max) {
+    const s = String(text == null ? '' : text).normalize('NFC');
+    if (Utils.displayWidth(s) <= max) return s;
+    let out = '';
+    let w = 0;
+    for (const ch of s) {
+      const cw = Utils.displayWidth(ch);
+      if (w + cw > max - 1) break;
+      out += ch;
+      w += cw;
+    }
+    return `${out}…`;
+  }
+
+  static cellLines(cell) {
+    const arr = Array.isArray(cell) ? cell : [cell];
+    const lines = arr
+      .map((v) => String(v == null ? '' : v).replace(/[`\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim());
+    return lines.length ? lines : [''];
+  }
+
+  /**
+   * Bảng monospace căn cột. columns: [{ title, max }], rows: mảng ô (chuỗi hoặc mảng dòng).
+   * Trả về văn bản thuần (chưa bọc <pre>).
+   */
+  static formatTable(columns, rows) {
+    const grid = rows.map((row) =>
+      columns.map((col, i) => Utils.cellLines(row[i]).map((l) => Utils.truncateDisplay(l, col.max || 30)))
+    );
+    const widths = columns.map((col, i) => {
+      let w = Utils.displayWidth(col.title);
+      for (const cells of grid) for (const l of cells[i]) w = Math.max(w, Utils.displayWidth(l));
+      return Math.min(w, col.max || 30);
+    });
+    const pad = (s, w) => s + ' '.repeat(Math.max(0, w - Utils.displayWidth(s)));
+    const fmt = (cells) => cells.map((c, i) => pad(c, widths[i])).join(' | ').trimEnd();
+    const out = [fmt(columns.map((c) => c.title)), widths.map((w) => '-'.repeat(w)).join('-+-')];
+    for (const cells of grid) {
+      const height = Math.max(...cells.map((c) => c.length));
+      for (let i = 0; i < height; i++) out.push(fmt(cells.map((c) => c[i] || '')));
+    }
+    return out.join('\n');
+  }
+
+  /**
+   * Một mục bảng (tiêu đề + bảng) thành các tin HTML <= maxLen, tách theo hàng khi quá dài.
+   * @returns {string[]}
+   */
+  static buildTableMessages({ title, columns, rows, maxLen = 3500 }) {
+    const head = title ? `${Utils.escapeHtml(title)}\n` : '';
+    const render = (subset, first) =>
+      `${first ? head : `${head ? Utils.escapeHtml(`${title} (tiếp)`) + '\n' : ''}`}<pre>${Utils.escapeHtml(
+        Utils.formatTable(columns, subset)
+      )}</pre>`;
+    const messages = [];
+    let chunk = [];
+    for (const row of rows) {
+      const candidate = [...chunk, row];
+      if (chunk.length && render(candidate, !messages.length).length > maxLen) {
+        messages.push(render(chunk, !messages.length));
+        chunk = [row];
+      } else {
+        chunk = candidate;
+      }
+    }
+    if (chunk.length || !messages.length) messages.push(render(chunk, !messages.length));
+    return messages;
+  }
+
+  /** Ghép các khối HTML nhỏ vào cùng tin nhắn khi còn chỗ. */
+  static packHtmlBlocks(blocks, maxLen = 3800) {
+    const out = [];
+    let cur = '';
+    for (const b of blocks) {
+      if (cur && cur.length + b.length + 2 > maxLen) {
+        out.push(cur);
+        cur = b;
+      } else {
+        cur = cur ? `${cur}\n\n${b}` : b;
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+
+  // ================== PIC3 (QR ngân hàng VN: nhóm A → nhóm B) ==================
+
+  static getPicFwdRulesForGroup(settings, settingsKey, groupId) {
+    const all = settings?.[settingsKey];
+    if (!all) return [];
+    for (const gid of Utils.getAlternateGroupIds(groupId)) {
+      const raw = all[gid];
+      if (Array.isArray(raw) && raw.length) return raw;
+    }
+    return [];
+  }
+
+  static getPic3RulesForGroup(settings, groupId) {
+    return Utils.getPicFwdRulesForGroup(settings, 'pic3Settings', groupId);
+  }
+
+  /**
+   * /pic3 on <nhóm A> <nhóm B> <id1,id2,@user> [caption riêng]
+   * @returns {{ sourceGroupId: string, destGroupId: string, allowed: string[], caption: string } | { error: string }}
+   */
+  static parsePic3OnArgs(args) {
+    if (!Array.isArray(args) || args.length < 3) {
+      return { error: 'Thiếu tham số' };
+    }
+    const [sourceGroupId, destGroupId, idsRaw] = args;
+    if (!/^-?\d+$/.test(sourceGroupId)) return { error: 'Nhóm A không hợp lệ (phải là số)' };
+    if (!/^-?\d+$/.test(destGroupId)) return { error: 'Nhóm B không hợp lệ (phải là số)' };
+    if (Utils.getAlternateGroupIds(sourceGroupId).includes(String(destGroupId))) {
+      return { error: 'Nhóm A và nhóm B phải khác nhau' };
+    }
+    const ids = Utils.parsePic3Ids(idsRaw);
+    if (ids.error) return ids;
+    return {
+      sourceGroupId,
+      destGroupId,
+      allowed: ids.allowed,
+      caption: args.slice(3).join(' ').trim(),
+    };
+  }
+
+  /** "123,@user,self" → { allowed: [...] } hoặc { error } */
+  static parsePic3Ids(idsRaw) {
+    const allowed = String(idsRaw || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!allowed.length) return { error: 'Chưa có id được phép' };
+    for (const token of allowed) {
+      const ok =
+        /^\d+$/.test(token) ||
+        /^@[A-Za-z0-9_]{3,}$/.test(token) ||
+        ['self', 'me', '@me'].includes(token.toLowerCase());
+      if (!ok) return { error: `Id không hợp lệ: ${token}` };
+    }
+    return { allowed: Array.from(new Set(allowed)) };
+  }
+
+  /** Caption gốc + caption riêng + số thứ tự (luôn có số thứ tự). Giới hạn 1024 ký tự của Telegram. */
+  /** Ngày theo giờ Việt Nam (YYYY-MM-DD), dùng để reset số thứ tự Pic3/Pic4 lúc 0h. */
+  static vnDateKey(now = Date.now()) {
+    return new Date(Number(now) + 7 * 3600 * 1000).toISOString().slice(0, 10);
+  }
+
+  /** Số thứ tự đã dùng trong ngày VN hiện tại (0 nếu rule chưa gửi gì hôm nay). */
+  static picFwdCounterToday(rule, now = Date.now()) {
+    if (!rule) return 0;
+    if (rule.counterDate && rule.counterDate !== Utils.vnDateKey(now)) return 0;
+    return Number(rule.counter) || 0;
+  }
+
+  static nextPicFwdSeq(rule, now = Date.now()) {
+    return Utils.picFwdCounterToday(rule, now) + 1;
+  }
+
+  static commitPicFwdSeq(rule, seq, now = Date.now()) {
+    rule.counter = seq;
+    rule.counterDate = Utils.vnDateKey(now);
+  }
+
+  static buildPic3Caption(original, custom, seq, maxLen = 1024) {
+    const tail = `#${seq}`;
+    const head = [original, custom]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+      .join('\n');
+    if (!head) return tail;
+    const room = maxLen - tail.length - 1;
+    const clipped = head.length > room ? `${head.slice(0, Math.max(0, room - 1))}…` : head;
+    return `${clipped}\n${tail}`;
+  }
+
+  /**
+   * Gọi OpenAI chat/completions với nội dung user bất kỳ, kỳ vọng JSON { "<jsonKey>": true|false }.
+   * Trả true/false, null khi lỗi.
+   */
+  static async classifyOpenAI({ apiKey, model, userContent, jsonKey, tag }) {
+    if (!apiKey) {
+      Utils.log(`❌ ${tag}: thiếu OPENAI_API_KEY trong .env`);
+      return null;
+    }
+    try {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        signal: AbortSignal.timeout(25000),
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: model || 'gpt-4o-mini',
+          temperature: 0,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
+            { role: 'user', content: userContent },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        Utils.log(`❌ ${tag} OpenAI HTTP ${res.status}`);
+        return null;
+      }
+      const data = await res.json();
+      let content = data?.choices?.[0]?.message?.content || '';
+      content = String(content).trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+      const parsed = JSON.parse(content);
+      return parsed?.[jsonKey] === true;
+    } catch (error) {
+      Utils.log(`❌ ${tag} OpenAI lỗi: ${error.message}`);
+      return null;
+    }
+  }
+
+  /** Hỏi OpenAI vision một câu hỏi true/false về ảnh. */
+  static async classifyImageOpenAI({ apiKey, model, imageBuffer, mime, instruction, jsonKey, tag }) {
+    if (!imageBuffer || !imageBuffer.length) return null;
+    const type = mime || 'image/jpeg';
+    return Utils.classifyOpenAI({
+      apiKey,
+      model,
+      jsonKey,
+      tag,
+      userContent: [
+        { type: 'text', text: instruction },
+        {
+          type: 'image_url',
+          image_url: { url: `data:${type};base64,${imageBuffer.toString('base64')}` },
+        },
+      ],
+    });
+  }
+
+  /** Hỏi OpenAI một câu hỏi true/false về một đoạn text. */
+  static async classifyTextOpenAI({ apiKey, model, text, instruction, jsonKey, tag }) {
+    const body = String(text || '').trim();
+    if (!body) return null;
+    return Utils.classifyOpenAI({
+      apiKey,
+      model,
+      jsonKey,
+      tag,
+      userContent: `${instruction}\n\nTin nhắn:\n"""\n${body}\n"""`,
+    });
+  }
+
+  /** Ảnh có phải QR nhận tiền ngân hàng Việt Nam không (pic3). */
+  static classifyVnBankQrOpenAI(args) {
+    const instruction = [
+      'Nhìn ảnh và cho biết đây có phải ảnh mã QR chuyển khoản/nhận tiền của ngân hàng Việt Nam hay không',
+      '(VietQR, NAPAS 247, QR từ app ngân hàng hoặc ví Việt Nam).',
+      'Chỉ trả JSON dạng {"is_vn_bank_qr": true|false, "reason": "ngắn gọn"}.',
+      'is_vn_bank_qr chỉ true khi ảnh có mã QR rõ ràng và là QR ngân hàng Việt Nam.',
+      'Ảnh thường, ảnh chụp màn hình không có QR, QR của nước khác hoặc QR không phải ngân hàng thì false.',
+    ].join(' ');
+    return Utils.classifyImageOpenAI({ ...args, instruction, jsonKey: 'is_vn_bank_qr', tag: 'Pic3' });
+  }
+
+  /** Ảnh có phải bill/biên lai chuyển khoản ngân hàng bằng VND không (pic4). */
+  static classifyVnTransferBillOpenAI(args) {
+    const instruction = [
+      'Nhìn ảnh và cho biết đây có phải ảnh bill/biên lai chuyển khoản ngân hàng bằng VND hay không',
+      '(ảnh chụp màn hình app ngân hàng hoặc ví Việt Nam báo giao dịch chuyển tiền thành công/chi tiết giao dịch,',
+      'có số tiền bằng VND/đ, người nhận hoặc số tài khoản, thời gian hoặc mã giao dịch).',
+      'Chỉ trả JSON dạng {"is_vnd_transfer_bill": true|false, "reason": "ngắn gọn"}.',
+      'is_vnd_transfer_bill chỉ true khi ảnh là bill chuyển khoản có số tiền VND.',
+      'Ảnh chỉ có mã QR, ảnh thường, tin nhắn chat, bill bằng tiền tệ khác (USDT, CNY, USD...), hoá đơn mua hàng hoặc ảnh không liên quan thì false.',
+    ].join(' ');
+    return Utils.classifyImageOpenAI({
+      ...args,
+      instruction,
+      jsonKey: 'is_vnd_transfer_bill',
+      tag: 'Pic4',
+    });
+  }
+
+  /**
+   * Lọc nhanh trước khi gọi AI: chỉ tin có vẻ là thông tin chuyển khoản (có dãy 6-19 chữ số làm STK),
+   * không phải lệnh, không phải thông báo biến động số dư, không quá dài.
+   */
+  static looksLikeTransferInfoText(text) {
+    const t = String(text == null ? '' : text).trim();
+    if (!t || t.length > 600) return false;
+    if (t.startsWith('/')) return false;
+    if (Utils.isTransactionMessage(t)) return false;
+    const compact = t.replace(/(\d)[ .-](?=\d)/g, '$1');
+    return /\d{6,19}/.test(compact);
+  }
+
+  /** Tin text có phải thông tin nhận chuyển khoản ngân hàng VN (kiểu tin /qr on dùng để tạo QR) không (pic3). */
+  static classifyVnTransferInfoTextOpenAI(args) {
+    const instruction = [
+      'Cho biết tin nhắn dưới đây có phải thông tin nhận chuyển khoản ngân hàng Việt Nam hay không,',
+      'tức là tin mà từ đó có thể tạo mã QR chuyển khoản (VietQR).',
+      'Tin hợp lệ có đủ: số tài khoản (chuỗi từ 6 chữ số trở lên), tên ngân hàng Việt Nam (vd Vietcombank, MB, ACB, Techcombank, BIDV, VPBank, Agribank, TPBank...) và tên chủ tài khoản.',
+      'Có thể kèm số tiền (vd 500.000, 5tr, 100k, vnd) và nội dung chuyển khoản.',
+      'Nhãn có thể bằng tiếng Việt, Anh hoặc Trung (卡号, 账号, 银行, 姓名, Tên, Ngân hàng, STK, Bank, Account...),',
+      'hoặc không có nhãn; các dòng có thể theo thứ tự bất kỳ; bỏ qua dòng nhiễu chỉ có 1 ký tự (vd số thứ tự "1").',
+      'Chỉ trả JSON dạng {"is_vn_transfer_info": true|false, "reason": "ngắn gọn"}.',
+      'is_vn_transfer_info là false với: tin chat thường, thông báo biến động số dư hoặc giao dịch đã xảy ra (Tiền vào, Số dư, 入款),',
+      'số điện thoại, mã đơn hàng, mã vận đơn, tài khoản ngân hàng nước ngoài hoặc ví USDT, thiếu số tài khoản hoặc ngân hàng hoặc tên chủ tài khoản.',
+    ].join(' ');
+    return Utils.classifyTextOpenAI({
+      ...args,
+      instruction,
+      jsonKey: 'is_vn_transfer_info',
+      tag: 'Pic3',
+    });
   }
 
   // ================== COPYALL / NEWCOPY ==================
