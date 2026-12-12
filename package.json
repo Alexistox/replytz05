@@ -10,6 +10,7 @@
     "test-ai": "node test-ai.js",
     "test-duplicate": "node test-duplicate.js",
     "test-pic3": "node test-pic3.js",
+    "test-storage": "node test-storage.js",
     "control": "node control-cli.js"
   },
   "dependencies": {
@@ -17,6 +18,7 @@
     "jpeg-js": "^0.4.4",
     "jsqr": "^1.4.0",
     "mathjs": "^14.9.1",
+    "mongodb": "^7.10.0",
     "pngjs": "^7.0.0",
     "telegram": "^2.22.2"
   },
