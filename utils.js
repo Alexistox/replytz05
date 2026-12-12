@@ -1373,6 +1373,11 @@ class Utils {
     if (!t || t.startsWith('/')) return null;
     const cn = Utils.parseCnAmount(t);
     if (cn) return cn.amount;
+    const shorthand = t.match(/(?:^|[^\d])(\d+)\s*(k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|m)(\d{1,3})(?!\d)(?![\p{L}])/iu);
+    if (shorthand) {
+      const mult = /^(k|nghìn|nghin|ngàn|ngan)$/.test(shorthand[2]) ? 1e3 : 1e6;
+      return Math.round(Number(shorthand[1]) * mult + (Number(shorthand[3]) / 10 ** shorthand[3].length) * mult);
+    }
     const unit = t.match(/(?:^|[^\d])(\d+(?:[.,]\d+)?)\s*(k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|m)(?![\p{L}])/iu);
     if (unit) {
       const mult = /^(k|nghìn|nghin|ngàn|ngan)$/.test(unit[2]) ? 1e3 : 1e6;
@@ -1435,10 +1440,21 @@ class Utils {
     return info.amount || info.account || info.name || info.bank ? info : null;
   }
 
+  /** Hai chuỗi khác nhau đúng một ký tự (sai/thiếu/thừa một chữ số do AI đọc ảnh). */
+  static editDistanceAtMostOne(a, b) {
+    if (Math.abs(a.length - b.length) > 1 || a === b) return false;
+    let i = 0;
+    while (i < a.length && i < b.length && a[i] === b[i]) i++;
+    if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+    const [long, short] = a.length > b.length ? [a, b] : [b, a];
+    return long.slice(i + 1) === short.slice(i);
+  }
+
   static accountsConsistent(a, b) {
     if (a === b) return a.includes('*') ? null : 'exact';
     const aMasked = a.includes('*');
     const bMasked = b.includes('*');
+    if (!aMasked && !bMasked && a.length >= 8 && b.length >= 8 && Utils.editDistanceAtMostOne(a, b)) return 'near';
     if (aMasked === bMasked) return null;
     const [masked, full] = aMasked ? [a, b] : [b, a];
     const re = new RegExp(`^${masked.replace(/\*+/g, '\\d*')}$`);
@@ -1466,7 +1482,7 @@ class Utils {
       const c = Utils.accountsConsistent(bill.account, qr.account);
       if (!c) return { score: -1, amountHit };
       score += c === 'exact' ? 4 : 2;
-      accountHit = true;
+      accountHit = c !== 'near';
     }
     if (bill.amount && qr.amount) {
       if (bill.amount !== qr.amount) return { score: -1, amountHit };

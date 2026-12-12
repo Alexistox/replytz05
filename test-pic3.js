@@ -93,6 +93,18 @@ assert.strictEqual(Utils.parseVndAmount('500k'), 500000);
 assert.strictEqual(Utils.parseVndAmount('1,5tr'), 1500000);
 assert.strictEqual(Utils.parseVndAmount('1.500.000đ'), 1500000);
 assert.strictEqual(Utils.parseVndAmount('ok'), null);
+assert.strictEqual(Utils.parseVndAmount('1tr2'), 1200000);
+assert.strictEqual(Utils.parseVndAmount('1tr25'), 1250000);
+assert.strictEqual(Utils.parseVndAmount('2k5'), 2500);
+assert.strictEqual(Utils.parseVndAmount('3tr'), 3000000);
+assert.strictEqual(Utils.hasAmountInText('1tr2'), true);
+assert.strictEqual(Utils.accountsConsistent('999988877', '9999888877'), 'near', 'AI đọc thiếu một số');
+assert.strictEqual(Utils.accountsConsistent('9999888877', '9999888878'), 'near');
+assert.strictEqual(Utils.accountsConsistent('9999888877', '9999888897'), 'near');
+assert.strictEqual(Utils.accountsConsistent('9999888877', '9999877777'), null);
+assert.strictEqual(Utils.accountsConsistent('12345', '12346'), null, 'quá ngắn thì không dung sai');
+assert.ok(Utils.scoreTransferMatch({ account: '999988877', amount: 300000, name: 'TRAN VAN BINH' }, { account: '9999888877', amount: 300000, name: 'TRAN VAN BINH' }) >= 4);
+assert.strictEqual(Utils.scoreTransferMatch({ account: '999988877', amount: 300000, name: 'LE C' }, { account: '9999888877', amount: 300000, name: 'TRAN VAN BINH' }), -1, 'sai số TK gần giống nhưng khác tên → loại');
 
 for (const [t, n] of [['两万盾', 20000], ['二万五', 25000], ['一百万', 1000000], ['五千', 5000], ['3万', 30000], ['1.5万', 15000], ['两万五千越南盾', 25000], ['一亿二千万', 120000000], ['三百二十万', 3200000], ['十万', 100000]]) {
   assert.strictEqual(Utils.parseCnAmount(t).amount, n, t);
