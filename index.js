@@ -1621,6 +1621,7 @@ Giống hệt /pic3 (on, add, del, list, off) nhưng AI xác nhận ảnh là bi
 Ví dụ: /pic4 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Lưu ý Pic2:** chỉ chạy khi user gửi **ảnh** (không tính sticker). Nhiều rule cùng khớp một user → dùng rule **đầu tiên** trong list (một reply cho một tin ảnh).
+**Pic2 nội dung \`x\`:** nếu nội dung reply đúng chữ \`x\` thì bot gửi xong sẽ tự xóa tin \`x\` sau vài giây (dùng làm tín hiệu cho bot khác).
 **Pic2 + setforward:** \`/pic2 on [nhóm_đích] self [nội dung]\` — nhận ảnh do chính bot gửi khi /setforward copy sang nhóm đó.
 
 **Commands - Copy hàng loạt (👑 admin, gõ trong nhóm/kênh đích):**
@@ -5224,6 +5225,19 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     );
   }
 
+  /** Pic2 reply "x": xóa tin x sau vài giây (đủ để các bot khác trong nhóm kịp nhận update). */
+  schedulePic2ReplyDelete(chatId, messageId, delayMs = 3000) {
+    if (!messageId) return;
+    setTimeout(async () => {
+      try {
+        await this.client.deleteMessages(chatId, [messageId], { revoke: true });
+        Utils.log(`🗑️ Pic2: đã xóa tin "x" ${chatId}/${messageId}`);
+      } catch (error) {
+        Utils.log(`⚠️ Pic2: không xóa được tin "x" ${chatId}/${messageId}: ${error.message}`);
+      }
+    }, delayMs);
+  }
+
   /** Gửi reply pic2 cho một tin ảnh (dùng chung event + setforward) */
   async applyPic2Reply(message, options = {}) {
     const chatId = Utils.getMessageChatId(message) || String(options.chatId || '');
@@ -5264,10 +5278,13 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
     for (const k of pic2Keys) this.processedMessages.set(k, Date.now());
 
-    await this.client.sendMessage(chatId, {
+    const replySent = await this.client.sendMessage(chatId, {
       message: pic2Config.replyMessage,
       replyTo: message.id,
     });
+    if (String(pic2Config.replyMessage || '').trim().toLowerCase() === 'x') {
+      this.schedulePic2ReplyDelete(chatId, replySent?.id);
+    }
 
     const userDisplay = sender.username ? `@${sender.username}` : `ID: ${Utils.normalizeUserId(sender.id)}`;
     const via = options.forceBot ? ' (setforward)' : '';
