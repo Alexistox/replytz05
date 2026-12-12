@@ -46,6 +46,8 @@ class BankTransactionUserbot {
     this.forwardMirrorTtlMs = 2 * 60 * 60 * 1000; // TTL ~2h
     this.ratePending = new Map();
     this.picFwdQueues = new Map();
+    /** chat đích → thời điểm hết hạn: bỏ qua tin outgoing do pic3/pic4 vừa gửi (chống vòng A↔B) */
+    this.picFwdOutboundUntil = new Map();
     this.okxRateCache = null;
     this.rateWaitMs = 20 * 60 * 1000;
     this.aiHistory = new Ai.ChatHistoryStore(config.aiMaxHistory || 12);
@@ -1584,6 +1586,8 @@ Tin định dạng giao dịch ngân hàng không dùng làm biểu thức.
 **Commands - Pic2 (auto reply khi gửi ảnh, 👑 admin):**
 /pic2 — Hướng dẫn Pic2 (gõ riêng lệnh này)
 /pic2 on [groupId] [userId hoặc @username] [nội dung reply] — Thêm rule mới (cùng nhóm có thể nhiều rule, không ghi đè rule cũ)
+/pic2 add [groupId] [ruleId|số] [id1,id2,@user] — Thêm id vào rule đã có (cùng nội dung reply, không mất rule cũ)
+/pic2 del [groupId] [ruleId|số] [id1,id2,@user] — Bớt id khỏi rule
 /pic2 list — Liệt kê tất cả rule (mỗi dòng có # thứ tự và \`ruleId\`)
 /pic2 list [groupId] — Chỉ các rule của nhóm đó
 /pic2 off [groupId] hoặc /pic2 off all [groupId] — Xóa hết rule của nhóm
@@ -1735,6 +1739,8 @@ Mỗi \`/pic2 on\` **thêm** rule mới trong nhóm (không ghi đè). Sau khi t
 
 **Lệnh**
 /pic2 on [groupId] [userId hoặc @username hoặc self/me] [nội dung reply]
+/pic2 add [groupId] [ruleId|số] [id1,id2,@user]  → thêm id vào rule đã có (cùng reply)
+/pic2 del [groupId] [ruleId|số] [id1,id2,@user]  → bớt id khỏi rule
 /pic2 list  |  /pic2 list [groupId]
 /pic2 off [groupId]  hoặc  /pic2 off all [groupId]  → xóa hết rule nhóm
 /pic2 off [groupId] [ruleId]  → xóa một rule
@@ -1771,6 +1777,11 @@ Mỗi \`/pic2 on\` **thêm** rule mới trong nhóm (không ghi đè). Sau khi t
       
       case 'list':
         await this.handlePic2ListCommand(args.slice(1), chatId, messageId);
+        break;
+
+      case 'add':
+      case 'del':
+        await this.handlePic2EditIdsCommand(action, args.slice(1), chatId, messageId);
         break;
       
       default:
@@ -1846,6 +1857,67 @@ Mỗi \`/pic2 on\` **thêm** rule mới trong nhóm (không ghi đè). Sau khi t
       Utils.log(`❌ Lỗi khi bật pic2: ${error.message}`);
       await this.sendReply(chatId, messageId, '❌ Có lỗi xảy ra khi cấu hình pic2');
     }
+  }
+
+  /** /pic2 add|del [groupId] [ruleId|số] [id1,id2,@user] — rule cũ giữ nguyên, id thêm lưu ở extraTargets */
+  async handlePic2EditIdsCommand(action, args, chatId, messageId) {
+    const usage = `❗ /pic2 ${action} [groupId] [ruleId|số] [id1,id2,@user]`;
+    const [groupId, selector, idsRaw] = args;
+    if (!groupId || !/^-?\d+$/.test(groupId) || !selector || !idsRaw) {
+      await this.sendReply(chatId, messageId, usage);
+      return;
+    }
+    const ids = Utils.parsePic3Ids(idsRaw);
+    if (ids.error) {
+      await this.sendReply(chatId, messageId, `❌ ${ids.error}\n${usage}`);
+      return;
+    }
+    Utils.normalizePic2Settings(this.settings);
+    const key = Object.keys(this.settings.pic2Settings || {}).find((gid) =>
+      Utils.getAlternateGroupIds(groupId).includes(gid)
+    );
+    const rules = key ? this.settings.pic2Settings[key] : null;
+    if (!Array.isArray(rules) || !rules.length) {
+      await this.sendReply(chatId, messageId, `❌ Không có rule pic2 cho group \`${groupId}\``);
+      return;
+    }
+    let rule = rules.find((r) => r.id === selector);
+    if (!rule && /^\d+$/.test(selector)) rule = rules[parseInt(selector, 10) - 1];
+    if (!rule) {
+      await this.sendReply(chatId, messageId, `❌ Không thấy rule \`${selector}\` trong group \`${groupId}\``);
+      return;
+    }
+
+    const current = Utils.getPic2RuleTargets(rule);
+    let next;
+    let summary;
+    if (action === 'add') {
+      const have = new Set(current.map((t) => t.toLowerCase()));
+      const added = ids.allowed.filter((t) => !have.has(t.toLowerCase()));
+      next = [...current, ...added];
+      summary = `thêm ${added.length ? added.join(', ') : '(không có id mới)'}`;
+    } else {
+      const drop = new Set(ids.allowed.map((t) => t.toLowerCase()));
+      next = current.filter((t) => !drop.has(t.toLowerCase()));
+      if (!next.length) {
+        await this.sendReply(
+          chatId,
+          messageId,
+          `❌ Không thể bỏ hết id. Dùng /pic2 off ${groupId} ${rule.id} nếu muốn xoá rule`
+        );
+        return;
+      }
+      summary = `bỏ ${current.length - next.length} id`;
+    }
+    rule.targetUser = next[0];
+    if (next.length > 1) rule.extraTargets = next.slice(1);
+    else delete rule.extraTargets;
+    Utils.saveSettings(this.settings);
+    await this.sendReply(
+      chatId,
+      messageId,
+      `✅ Pic2 rule \`${rule.id}\`: ${summary}\nId áp dụng: ${next.join(', ')}\nReply: "${rule.replyMessage}"`
+    );
   }
 
   // Xử lý /pic2 off
@@ -1965,7 +2037,9 @@ Mỗi \`/pic2 on\` **thêm** rule mới trong nhóm (không ghi đè). Sau khi t
         listMsg += `**Group:** \`${groupId}\`\n`;
         rules.forEach((config, i) => {
           const status = config.enabled ? '🟢 BẬT' : '🔴 TẮT';
-          const userDisplay = config.targetUser.startsWith('@') ? config.targetUser : `ID: ${config.targetUser}`;
+          const userDisplay = Utils.getPic2RuleTargets(config)
+            .map((t) => (t.startsWith('@') ? t : `ID: ${t}`))
+            .join(', ');
           const rid = config.id || '(no id)';
           listMsg += `  **#${i + 1}** id: \`${rid}\` ${status}\n`;
           listMsg += `  **User:** ${userDisplay}\n`;
@@ -4744,7 +4818,10 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   findPic2RuleForSender(chatId, sender, botUser) {
     const rules = Utils.getPic2RulesForGroup(this.settings, chatId);
     return rules.find(
-      (r) => r && r.enabled && Utils.isTargetUser(sender, r.targetUser, botUser)
+      (r) =>
+        r &&
+        r.enabled &&
+        Utils.getPic2RuleTargets(r).some((t) => Utils.isTargetUser(sender, t, botUser))
     );
   }
 
@@ -5091,6 +5168,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       if (!Utils.hasPhoto(message)) return;
       const chatId = Utils.getMessageChatId(message);
       if (!chatId) return;
+      if (message.out && this.isPicFwdOutbound(chatId)) return;
       const rules = Utils.getPicFwdRulesForGroup(this.settings, kind.settingsKey, chatId).filter(
         (r) => r && r.enabled
       );
@@ -5157,7 +5235,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       const { CustomFile } = require('telegram/client/uploads');
       const ext = mime.split('/')[1] || 'jpg';
       const file = new CustomFile(`${kind.cmd}.${ext}`, buffer.length, '', buffer);
+      this.markPicFwdOutbound(rule.destGroupId);
       await this.client.sendFile(rule.destGroupId, { file, caption });
+      this.markPicFwdOutbound(rule.destGroupId);
     } catch (error) {
       Utils.log(`❌ ${kind.label} không gửi được sang ${rule.destGroupId}: ${error.message}`);
       return;
@@ -5167,6 +5247,16 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     Utils.saveSettings(this.settings);
     Utils.log(`${kind.emoji} ${kind.label} #${seq}: ${chatId}/${message.id} → ${rule.destGroupId}`);
     await this.reactHeart(chatId, message.id);
+  }
+
+  markPicFwdOutbound(destGroupId) {
+    const until = Date.now() + 10000;
+    for (const gid of Utils.getAlternateGroupIds(destGroupId)) this.picFwdOutboundUntil.set(gid, until);
+  }
+
+  isPicFwdOutbound(chatId) {
+    const now = Date.now();
+    return Utils.getAlternateGroupIds(chatId).some((gid) => (this.picFwdOutboundUntil.get(gid) || 0) > now);
   }
 
   async reactHeart(chatId, messageId) {

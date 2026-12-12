@@ -898,6 +898,21 @@ class Utils {
     return Array.from(alts);
   }
 
+  /** Mọi id/@user của một rule pic2: targetUser (rule cũ) + extraTargets (thêm bằng /pic2 add). */
+  static getPic2RuleTargets(rule) {
+    const out = [];
+    const seen = new Set();
+    const push = (t) => {
+      const s = String(t == null ? '' : t).trim();
+      if (!s || seen.has(s.toLowerCase())) return;
+      seen.add(s.toLowerCase());
+      out.push(s);
+    };
+    push(rule?.targetUser);
+    if (Array.isArray(rule?.extraTargets)) rule.extraTargets.forEach(push);
+    return out;
+  }
+
   static getPic2RulesForGroup(settings, groupId) {
     if (!settings?.pic2Settings) return [];
     for (const gid of Utils.getAlternateGroupIds(groupId)) {
