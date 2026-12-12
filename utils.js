@@ -909,6 +909,121 @@ class Utils {
     return [];
   }
 
+  // ================== PIC3 (QR ngân hàng VN: nhóm A → nhóm B) ==================
+
+  static getPic3RulesForGroup(settings, groupId) {
+    if (!settings?.pic3Settings) return [];
+    for (const gid of Utils.getAlternateGroupIds(groupId)) {
+      const raw = settings.pic3Settings[gid];
+      if (Array.isArray(raw) && raw.length) return raw;
+    }
+    return [];
+  }
+
+  /**
+   * /pic3 on <nhóm A> <nhóm B> <id1,id2,@user> [caption riêng]
+   * @returns {{ sourceGroupId: string, destGroupId: string, allowed: string[], caption: string } | { error: string }}
+   */
+  static parsePic3OnArgs(args) {
+    if (!Array.isArray(args) || args.length < 3) {
+      return { error: 'Thiếu tham số' };
+    }
+    const [sourceGroupId, destGroupId, idsRaw] = args;
+    if (!/^-?\d+$/.test(sourceGroupId)) return { error: 'Nhóm A không hợp lệ (phải là số)' };
+    if (!/^-?\d+$/.test(destGroupId)) return { error: 'Nhóm B không hợp lệ (phải là số)' };
+    if (Utils.getAlternateGroupIds(sourceGroupId).includes(String(destGroupId))) {
+      return { error: 'Nhóm A và nhóm B phải khác nhau' };
+    }
+    const allowed = String(idsRaw)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!allowed.length) return { error: 'Chưa có id được phép' };
+    for (const token of allowed) {
+      const ok =
+        /^\d+$/.test(token) ||
+        /^@[A-Za-z0-9_]{3,}$/.test(token) ||
+        ['self', 'me', '@me'].includes(token.toLowerCase());
+      if (!ok) return { error: `Id không hợp lệ: ${token}` };
+    }
+    return {
+      sourceGroupId,
+      destGroupId,
+      allowed,
+      caption: args.slice(3).join(' ').trim(),
+    };
+  }
+
+  /** Caption gốc + caption riêng + số thứ tự (luôn có số thứ tự). Giới hạn 1024 ký tự của Telegram. */
+  static buildPic3Caption(original, custom, seq) {
+    const tail = `#${seq}`;
+    const head = [original, custom]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+      .join('\n');
+    if (!head) return tail;
+    const room = 1024 - tail.length - 1;
+    const clipped = head.length > room ? `${head.slice(0, Math.max(0, room - 1))}…` : head;
+    return `${clipped}\n${tail}`;
+  }
+
+  /** Hỏi OpenAI vision: ảnh có phải QR nhận tiền ngân hàng Việt Nam không. null khi lỗi. */
+  static async classifyVnBankQrOpenAI({ apiKey, model, imageBuffer, mime }) {
+    if (!apiKey) {
+      Utils.log('❌ Pic3: thiếu OPENAI_API_KEY trong .env');
+      return null;
+    }
+    if (!imageBuffer || !imageBuffer.length) return null;
+    const instruction = [
+      'Nhìn ảnh và cho biết đây có phải ảnh mã QR chuyển khoản/nhận tiền của ngân hàng Việt Nam hay không',
+      '(VietQR, NAPAS 247, QR từ app ngân hàng hoặc ví Việt Nam).',
+      'Chỉ trả JSON dạng {"is_vn_bank_qr": true|false, "reason": "ngắn gọn"}.',
+      'is_vn_bank_qr chỉ true khi ảnh có mã QR rõ ràng và là QR ngân hàng Việt Nam.',
+      'Ảnh thường, ảnh chụp màn hình không có QR, QR của nước khác hoặc QR không phải ngân hàng thì false.',
+    ].join(' ');
+    const type = mime || 'image/jpeg';
+    try {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        signal: AbortSignal.timeout(25000),
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: model || 'gpt-4o-mini',
+          temperature: 0,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: instruction },
+                {
+                  type: 'image_url',
+                  image_url: { url: `data:${type};base64,${imageBuffer.toString('base64')}` },
+                },
+              ],
+            },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        Utils.log(`❌ Pic3 OpenAI HTTP ${res.status}`);
+        return null;
+      }
+      const data = await res.json();
+      let content = data?.choices?.[0]?.message?.content || '';
+      content = String(content).trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+      const parsed = JSON.parse(content);
+      return parsed?.is_vn_bank_qr === true;
+    } catch (error) {
+      Utils.log(`❌ Pic3 OpenAI lỗi: ${error.message}`);
+      return null;
+    }
+  }
+
   // ================== COPYALL / NEWCOPY ==================
 
   static makeCopyWatermarkKey(sourceId, destId) {
