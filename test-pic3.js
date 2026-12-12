@@ -50,4 +50,19 @@ const many = Utils.buildTableMessages({
 assert.ok(many.length > 1 && many.every((m) => m.length <= 3500 && m.includes('<pre>')));
 assert.strictEqual(Utils.escapeHtml('a<b>&'), 'a&lt;b&gt;&amp;');
 
+const stk = '1\nSTK: 1234567890\nNgân hàng: Vietcombank\nTên: NGUYEN VAN A\n500.000';
+assert.strictEqual(Utils.looksLikeTransferInfoText(stk), true);
+assert.strictEqual(Utils.looksLikeTransferInfoText('卡号 6222021234567890\n银行 工商银行\n姓名 张三'), true);
+assert.strictEqual(Utils.looksLikeTransferInfoText('Xin chào, hôm nay thế nào'), false);
+assert.strictEqual(Utils.looksLikeTransferInfoText('/pic3 on 123456789 987654321'), false);
+assert.strictEqual(Utils.looksLikeTransferInfoText(''), false);
+assert.strictEqual(Utils.looksLikeTransferInfoText('a'.repeat(700) + ' 1234567890'), false);
+assert.strictEqual(Utils.looksLikeTransferInfoText('Tiền vào: +500,000 VND\nSố dư: 1,234,567'), false);
+assert.strictEqual(typeof Utils.classifyVnTransferInfoTextOpenAI, 'function');
+assert.strictEqual(typeof Utils.classifyTextOpenAI, 'function');
+const longText = 'x'.repeat(3000);
+const cap4096 = Utils.buildPic3Caption(longText, 'cap', 7, 4096);
+assert.ok(cap4096.length <= 4096 && cap4096.endsWith('#7'));
+assert.ok(Utils.buildPic3Caption(longText, 'cap', 7).length <= 1024);
+
 console.log('pic3 tests OK');

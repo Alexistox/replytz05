@@ -21,6 +21,9 @@ const PIC_FORWARD_KINDS = {
     settingsKey: 'pic3Settings',
     what: 'QR ngân hàng VN',
     classify: (args) => Utils.classifyVnBankQrOpenAI(args),
+    acceptsText: true,
+    textWhat: 'thông tin chuyển khoản ngân hàng VN',
+    classifyText: (args) => Utils.classifyVnTransferInfoTextOpenAI(args),
   },
   pic4: {
     cmd: 'pic4',
@@ -1606,7 +1609,7 @@ Tin định dạng giao dịch ngân hàng không dùng làm biểu thức.
 /pic2 off all -1001234567890
 
 **Commands - Pic3 (QR ngân hàng VN nhóm A → nhóm B, 👑 admin):**
-/pic3 on [nhóm A] [nhóm B] [id1,id2,@user] [caption riêng] — Id được phép gửi ảnh ở nhóm A (cách nhau dấu phẩy, không dấu cách). AI xem ảnh là QR ngân hàng VN mới gửi sang B, caption = caption gốc + caption riêng + số thứ tự (#N). Gửi xong bot thả tim ❤ vào ảnh ở nhóm A
+/pic3 on [nhóm A] [nhóm B] [id1,id2,@user] [caption riêng] — Id được phép gửi ảnh ở nhóm A (cách nhau dấu phẩy, không dấu cách). AI xem ảnh là QR ngân hàng VN mới gửi sang B, caption = caption gốc + caption riêng + số thứ tự (#N). Pic3 cũng nhận tin **text** thông tin chuyển khoản (số TK + ngân hàng + tên chủ TK, giống tin /qr on tạo QR): AI xác nhận thì gửi lại nguyên văn + caption riêng + #N. Gửi xong bot thả tim ❤ vào tin ở nhóm A
 /pic3 add [nhóm A] [ruleId|số] [id1,id2,@user] — Thêm id vào rule đã có (giữ số thứ tự)
 /pic3 del [nhóm A] [ruleId|số] [id1,id2,@user] — Bớt id khỏi rule
 /pic3 list [nhóm A] — Liệt kê rule
@@ -5366,7 +5369,10 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           `/${c} add [nhóm A] [ruleId|số] [id1,id2,@user] — thêm id vào rule (giữ số thứ tự)`,
           `/${c} del [nhóm A] [ruleId|số] [id1,id2,@user] — bớt id khỏi rule`,
           `Chỉ id được phép gửi ảnh ở nhóm A mới được xét. AI xem ảnh là ${kind.what} mới gửi.`,
-          'Caption gửi sang B = caption gốc + caption riêng + số thứ tự (#N). Gửi xong thả ❤ vào ảnh ở nhóm A.',
+          ...(kind.acceptsText
+            ? [`Cũng xét tin text là ${kind.textWhat} (số TK + ngân hàng + tên chủ TK): AI xác nhận thì gửi lại nguyên văn.`]
+            : []),
+          'Caption gửi sang B = caption gốc + caption riêng + số thứ tự (#N). Gửi xong thả ❤ vào tin ở nhóm A.',
         ].join('\n')
       );
       return;
@@ -5591,7 +5597,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     try {
       const all = this.settings[kind.settingsKey];
       if (!all || !Object.keys(all).length) return;
-      if (!Utils.hasPhoto(message)) return;
+      const isPhoto = Utils.hasPhoto(message);
+      if (!isPhoto) {
+        if (!kind.acceptsText) return;
+        if (!Utils.looksLikeTransferInfoText(message.message || message.text || '')) return;
+      }
       const chatId = Utils.getMessageChatId(message);
       if (!chatId) return;
       if (message.out && this.isPicFwdOutbound(chatId)) return;
@@ -5616,7 +5626,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       const prev = this.picFwdQueues.get(rule.id) || Promise.resolve();
       const job = prev
         .catch(() => {})
-        .then(() => this.forwardPicFwdPhoto(kindKey, message, chatId, rule));
+        .then(() =>
+          isPhoto
+            ? this.forwardPicFwdPhoto(kindKey, message, chatId, rule)
+            : this.forwardPicFwdText(kindKey, message, chatId, rule)
+        );
       this.picFwdQueues.set(rule.id, job);
       await job;
       if (this.picFwdQueues.get(rule.id) === job) this.picFwdQueues.delete(rule.id);
@@ -5672,6 +5686,42 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     rule.counter = seq;
     Utils.saveSettings(this.settings);
     Utils.log(`${kind.emoji} ${kind.label} #${seq}: ${chatId}/${message.id} → ${rule.destGroupId}`);
+    await this.reactHeart(chatId, message.id);
+  }
+
+  async forwardPicFwdText(kindKey, message, chatId, rule) {
+    const kind = this.picKind(kindKey);
+    const text = String(message.message || message.text || '').trim();
+    if (!text) return;
+
+    const verdict = await kind.classifyText({
+      apiKey: config.openaiApiKey,
+      model: config.openaiModel,
+      text,
+    });
+    if (verdict !== true) {
+      Utils.log(
+        verdict === false
+          ? `⏭️ ${kind.label}: tin text ${chatId}/${message.id} không phải ${kind.textWhat}`
+          : `⚠️ ${kind.label}: không phân loại được tin text ${chatId}/${message.id}, không gửi`
+      );
+      return;
+    }
+
+    const seq = (Number(rule.counter) || 0) + 1;
+    const body = Utils.buildPic3Caption(text, rule.caption, seq, 4096);
+    try {
+      this.markPicFwdOutbound(rule.destGroupId);
+      await this.client.sendMessage(rule.destGroupId, { message: body });
+      this.markPicFwdOutbound(rule.destGroupId);
+    } catch (error) {
+      Utils.log(`❌ ${kind.label} không gửi được text sang ${rule.destGroupId}: ${error.message}`);
+      return;
+    }
+
+    rule.counter = seq;
+    Utils.saveSettings(this.settings);
+    Utils.log(`${kind.emoji} ${kind.label} #${seq} (text): ${chatId}/${message.id} → ${rule.destGroupId}`);
     await this.reactHeart(chatId, message.id);
   }
 

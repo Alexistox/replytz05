@@ -1097,29 +1097,27 @@ class Utils {
   }
 
   /** Caption gốc + caption riêng + số thứ tự (luôn có số thứ tự). Giới hạn 1024 ký tự của Telegram. */
-  static buildPic3Caption(original, custom, seq) {
+  static buildPic3Caption(original, custom, seq, maxLen = 1024) {
     const tail = `#${seq}`;
     const head = [original, custom]
       .map((s) => String(s || '').trim())
       .filter(Boolean)
       .join('\n');
     if (!head) return tail;
-    const room = 1024 - tail.length - 1;
+    const room = maxLen - tail.length - 1;
     const clipped = head.length > room ? `${head.slice(0, Math.max(0, room - 1))}…` : head;
     return `${clipped}\n${tail}`;
   }
 
   /**
-   * Hỏi OpenAI vision một câu hỏi true/false về ảnh. Trả true/false, null khi lỗi.
-   * Model phải trả JSON { "<jsonKey>": true|false, "reason": "..." }.
+   * Gọi OpenAI chat/completions với nội dung user bất kỳ, kỳ vọng JSON { "<jsonKey>": true|false }.
+   * Trả true/false, null khi lỗi.
    */
-  static async classifyImageOpenAI({ apiKey, model, imageBuffer, mime, instruction, jsonKey, tag }) {
+  static async classifyOpenAI({ apiKey, model, userContent, jsonKey, tag }) {
     if (!apiKey) {
       Utils.log(`❌ ${tag}: thiếu OPENAI_API_KEY trong .env`);
       return null;
     }
-    if (!imageBuffer || !imageBuffer.length) return null;
-    const type = mime || 'image/jpeg';
     try {
       const res = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
@@ -1134,16 +1132,7 @@ class Utils {
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: 'Bạn chỉ trả JSON hợp lệ, không giải thích.' },
-            {
-              role: 'user',
-              content: [
-                { type: 'text', text: instruction },
-                {
-                  type: 'image_url',
-                  image_url: { url: `data:${type};base64,${imageBuffer.toString('base64')}` },
-                },
-              ],
-            },
+            { role: 'user', content: userContent },
           ],
         }),
       });
@@ -1160,6 +1149,38 @@ class Utils {
       Utils.log(`❌ ${tag} OpenAI lỗi: ${error.message}`);
       return null;
     }
+  }
+
+  /** Hỏi OpenAI vision một câu hỏi true/false về ảnh. */
+  static async classifyImageOpenAI({ apiKey, model, imageBuffer, mime, instruction, jsonKey, tag }) {
+    if (!imageBuffer || !imageBuffer.length) return null;
+    const type = mime || 'image/jpeg';
+    return Utils.classifyOpenAI({
+      apiKey,
+      model,
+      jsonKey,
+      tag,
+      userContent: [
+        { type: 'text', text: instruction },
+        {
+          type: 'image_url',
+          image_url: { url: `data:${type};base64,${imageBuffer.toString('base64')}` },
+        },
+      ],
+    });
+  }
+
+  /** Hỏi OpenAI một câu hỏi true/false về một đoạn text. */
+  static async classifyTextOpenAI({ apiKey, model, text, instruction, jsonKey, tag }) {
+    const body = String(text || '').trim();
+    if (!body) return null;
+    return Utils.classifyOpenAI({
+      apiKey,
+      model,
+      jsonKey,
+      tag,
+      userContent: `${instruction}\n\nTin nhắn:\n"""\n${body}\n"""`,
+    });
   }
 
   /** Ảnh có phải QR nhận tiền ngân hàng Việt Nam không (pic3). */
@@ -1189,6 +1210,40 @@ class Utils {
       instruction,
       jsonKey: 'is_vnd_transfer_bill',
       tag: 'Pic4',
+    });
+  }
+
+  /**
+   * Lọc nhanh trước khi gọi AI: chỉ tin có vẻ là thông tin chuyển khoản (có dãy 6-19 chữ số làm STK),
+   * không phải lệnh, không phải thông báo biến động số dư, không quá dài.
+   */
+  static looksLikeTransferInfoText(text) {
+    const t = String(text == null ? '' : text).trim();
+    if (!t || t.length > 600) return false;
+    if (t.startsWith('/')) return false;
+    if (Utils.isTransactionMessage(t)) return false;
+    const compact = t.replace(/(\d)[ .-](?=\d)/g, '$1');
+    return /\d{6,19}/.test(compact);
+  }
+
+  /** Tin text có phải thông tin nhận chuyển khoản ngân hàng VN (kiểu tin /qr on dùng để tạo QR) không (pic3). */
+  static classifyVnTransferInfoTextOpenAI(args) {
+    const instruction = [
+      'Cho biết tin nhắn dưới đây có phải thông tin nhận chuyển khoản ngân hàng Việt Nam hay không,',
+      'tức là tin mà từ đó có thể tạo mã QR chuyển khoản (VietQR).',
+      'Tin hợp lệ có đủ: số tài khoản (chuỗi từ 6 chữ số trở lên), tên ngân hàng Việt Nam (vd Vietcombank, MB, ACB, Techcombank, BIDV, VPBank, Agribank, TPBank...) và tên chủ tài khoản.',
+      'Có thể kèm số tiền (vd 500.000, 5tr, 100k, vnd) và nội dung chuyển khoản.',
+      'Nhãn có thể bằng tiếng Việt, Anh hoặc Trung (卡号, 账号, 银行, 姓名, Tên, Ngân hàng, STK, Bank, Account...),',
+      'hoặc không có nhãn; các dòng có thể theo thứ tự bất kỳ; bỏ qua dòng nhiễu chỉ có 1 ký tự (vd số thứ tự "1").',
+      'Chỉ trả JSON dạng {"is_vn_transfer_info": true|false, "reason": "ngắn gọn"}.',
+      'is_vn_transfer_info là false với: tin chat thường, thông báo biến động số dư hoặc giao dịch đã xảy ra (Tiền vào, Số dư, 入款),',
+      'số điện thoại, mã đơn hàng, mã vận đơn, tài khoản ngân hàng nước ngoài hoặc ví USDT, thiếu số tài khoản hoặc ngân hàng hoặc tên chủ tài khoản.',
+    ].join(' ');
+    return Utils.classifyTextOpenAI({
+      ...args,
+      instruction,
+      jsonKey: 'is_vn_transfer_info',
+      tag: 'Pic3',
     });
   }
 
