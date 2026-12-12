@@ -5258,11 +5258,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       return false;
     }
 
-    const pic2Key = `pic2_${chatId}_${message.id}`;
-    if (this.processedMessages.has(pic2Key)) {
+    const pic2Keys = Utils.getAlternateGroupIds(chatId).map((gid) => `pic2_${gid}_${message.id}`);
+    if (pic2Keys.some((k) => this.processedMessages.has(k))) {
       return false;
     }
-    this.processedMessages.set(pic2Key, Date.now());
+    for (const k of pic2Keys) this.processedMessages.set(k, Date.now());
 
     await this.client.sendMessage(chatId, {
       message: pic2Config.replyMessage,
@@ -5671,12 +5671,13 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
 
     const seq = Utils.nextPicFwdSeq(rule);
     const caption = Utils.buildPic3Caption(message.message || message.text || '', rule.caption, seq);
+    let sentMessage = null;
     try {
       const { CustomFile } = require('telegram/client/uploads');
       const ext = mime.split('/')[1] || 'jpg';
       const file = new CustomFile(`${kind.cmd}.${ext}`, buffer.length, '', buffer);
       this.markPicFwdOutbound(rule.destGroupId);
-      await this.client.sendFile(rule.destGroupId, { file, caption });
+      sentMessage = await this.client.sendFile(rule.destGroupId, { file, caption });
       this.markPicFwdOutbound(rule.destGroupId);
     } catch (error) {
       Utils.log(`❌ ${kind.label} không gửi được sang ${rule.destGroupId}: ${error.message}`);
@@ -5687,6 +5688,15 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     Utils.saveSettings(this.settings);
     Utils.log(`${kind.emoji} ${kind.label} #${seq}: ${chatId}/${message.id} → ${rule.destGroupId}`);
     await this.reactHeart(chatId, message.id);
+
+    const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
+    if (sentId) {
+      try {
+        await this.triggerPic2ForForwardedPhotos(rule.destGroupId, [sentId]);
+      } catch (error) {
+        Utils.log(`⚠️ ${kind.label}: không kích được Pic2 ở ${rule.destGroupId}: ${error.message}`);
+      }
+    }
   }
 
   async forwardPicFwdText(kindKey, message, chatId, rule) {
