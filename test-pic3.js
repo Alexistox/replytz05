@@ -1,5 +1,10 @@
 const assert = require('assert');
+const os = require('os');
+const path = require('path');
+const fs = require('fs');
+process.env.PIC_LINKS_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pic-links-test-')), 'pic-links.json');
 const Utils = require('./utils');
+assert.ok(Utils.picLinksFile().startsWith(os.tmpdir()), 'test không được dùng pic-links.json thật');
 
 const ok = Utils.parsePic3OnArgs(['-1001', '-1002', '123,@abc_def,self', 'ghi', 'chú']);
 assert.deepStrictEqual(ok, {
@@ -126,7 +131,6 @@ assert.strictEqual(Utils.getLinkedPicQrRecords(recs, '-1002', '-1001').length, 1
 
 assert.strictEqual(typeof require('telegram/events/EditedMessage').EditedMessage, 'function');
 
-const fs = require('fs');
 const config = require('./config');
 const src = fs.readFileSync(require.resolve('./index.js'), 'utf8');
 const kindsSrc = src.slice(src.indexOf('const PIC_FORWARD_KINDS'), src.indexOf('class BankTransactionUserbot'));

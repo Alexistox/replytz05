@@ -1495,6 +1495,7 @@ class Utils {
 
   static picLinksFile() {
     const path = require('path');
+    if (process.env.PIC_LINKS_FILE) return path.resolve(process.env.PIC_LINKS_FILE);
     return path.join(path.dirname(path.resolve(config.settingsFile)), 'pic-links.json');
   }
 
