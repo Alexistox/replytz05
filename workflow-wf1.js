@@ -24,9 +24,9 @@ const BTN = {
   /** Còn hạn hoặc hết hạn — bước filter trước khi liệt kê TK */
   accountFilter:
     /t[aà]i\s*kho[aả]n\s*(c[oò]n\s*h[aạ]n|h[eế]t\s*h[aạ]n)/i,
-  // Một số bot: "Chỉnh sửa giao dịch"; bot này: "✏️ Chỉnh Giao Dịch"
-  editTxMenu: /ch[iỉ]nh\s*s[uử]a\s*giao\s*d[iị]ch/i,
-  editTx: /ch[iỉ]nh\s*giao\s*d[iị]ch/i,
+  // "Chỉnh sửa giao dịch" | "Chỉnh sửa GD" → rồi "Chỉnh Giao Dịch" | "Chỉnh GD"
+  editTxMenu: /ch[iỉ]nh\s*s[uử]a\s*(?:giao\s*d[iị]ch|g\.?\s*d\.?|gd)\b/i,
+  editTx: /ch[iỉ]nh\s*(?:giao\s*d[iị]ch|g\.?\s*d\.?|gd)\b/i,
   editTime: /th[oờ]i\s*gian|ch[iỉ]nh.*gi[oờ]|s[uử]a.*th[oờ]i/i,
   // Chỉ nhận diện nút quay lại rõ ràng (tránh khớp nhầm field khác)
   back: /quay\s*l[aạ]i|^back$|«|‹|⬅️/i,
@@ -1320,6 +1320,55 @@ class WfRunner {
     return true;
   }
 
+  /**
+   * Sau chọn TK: bấm «Chỉnh sửa GD/giao dịch» nếu có;
+   * chỉ bấm thêm «Chỉnh Giao Dịch/GD» khi nút đó còn trên màn hình.
+   * (BankAo đổi menu thành «Chỉnh sửa GD» — một bước vào list, không còn bước 2.)
+   */
+  async enterEditTxFromAccountMenu(msg, peer, controlChatId, replyTo) {
+    let flat = await this.getButtons(msg);
+    for (let i = 0; i < 8; i++) {
+      if (
+        findButton(flat, BTN.editTxMenu) ||
+        findButton(flat, BTN.editTx) ||
+        this.isTxListScreen(msg, flat)
+      ) {
+        break;
+      }
+      await sleep(400);
+      msg = (await this.getLatestMessage(peer)) || msg;
+      flat = await this.getButtons(msg);
+    }
+
+    const menu = findButton(flat, BTN.editTxMenu);
+    if (menu) {
+      await this.notify(controlChatId, `👆 ${menu.text}…`, replyTo);
+      msg = await this.clickButton(msg, menu.text, peer);
+      flat = await this.getButtons(msg);
+    }
+
+    const edit = findButton(flat, BTN.editTx);
+    if (edit) {
+      await this.notify(controlChatId, `👆 ${edit.text}…`, replyTo);
+      msg = await this.clickButton(msg, edit.text, peer);
+      return msg;
+    }
+
+    if (menu) {
+      // Đã bấm Chỉnh sửa GD → thường vào thẳng list LSGD
+      return msg;
+    }
+
+    flat = await this.getButtons(msg);
+    if (this.isTxListScreen(msg, flat)) return msg;
+
+    const labels =
+      flat.map((b, i) => `${i + 1}. ${b.text}`).join('\n') || '(không có)';
+    throw new Error(
+      `Không thấy nút Chỉnh sửa GD / Chỉnh Giao Dịch.\nHiện có:\n${labels}`
+    );
+  }
+
   async continueAfterAccount(controlChatId) {
     const session = this.getSession(controlChatId);
     if (!session) return;
@@ -1328,16 +1377,7 @@ class WfRunner {
     let msg = session.lastMsg || (await this.getLatestMessage(peer));
     // Click account button
     msg = await this.clickButton(msg, session.chosenAccount, peer);
-
-    // Có bot có 2 bước (menu rồi chỉnh); bot test chỉ có "✏️ Chỉnh Giao Dịch"
-    const flatAfterAccount = await this.getButtons(msg);
-    if (findButton(flatAfterAccount, BTN.editTxMenu)) {
-      await this.notify(controlChatId, '👆 Chỉnh sửa giao dịch…', replyTo);
-      msg = await this.clickButton(msg, BTN.editTxMenu, peer);
-    }
-
-    await this.notify(controlChatId, '👆 Chỉnh giao dịch…', replyTo);
-    msg = await this.clickButton(msg, BTN.editTx, peer);
+    msg = await this.enterEditTxFromAccountMenu(msg, peer, controlChatId, replyTo);
 
     await this.processTransactionLoop(controlChatId, msg);
   }
@@ -2492,11 +2532,12 @@ class WfRunner {
             msg = await this.ensureTxList(msg, session.peer);
           } catch (_e) {
             msg = await this.clickButton(msg, session.chosenAccount, session.peer);
-            const flat = await this.getButtons(msg);
-            if (findButton(flat, BTN.editTxMenu)) {
-              msg = await this.clickButton(msg, BTN.editTxMenu, session.peer);
-            }
-            msg = await this.clickButton(msg, BTN.editTx, session.peer);
+            msg = await this.enterEditTxFromAccountMenu(
+              msg,
+              session.peer,
+              controlChatId,
+              replyTo
+            );
           }
           session.listMsg = msg;
           session.lastMsg = msg;
@@ -2590,12 +2631,12 @@ class WfRunner {
           replyTo
         );
         msg = await this.clickButton(msg, match.text, peer);
-        const flatAfter = await this.getButtons(msg);
-        if (findButton(flatAfter, BTN.editTxMenu)) {
-          msg = await this.clickButton(msg, BTN.editTxMenu, peer);
-        }
-        await this.notify(controlChatId, '👆 Chỉnh giao dịch…', replyTo);
-        msg = await this.clickButton(msg, BTN.editTx, peer);
+        msg = await this.enterEditTxFromAccountMenu(
+          msg,
+          peer,
+          controlChatId,
+          replyTo
+        );
         session.listMsg = msg;
         session.lastMsg = msg;
         return session;
