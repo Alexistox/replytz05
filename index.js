@@ -1621,7 +1621,7 @@ Giống hệt /pic3 (on, add, del, list, off) nhưng AI xác nhận ảnh là bi
 Ví dụ: /pic4 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Lưu ý Pic2:** chỉ chạy khi user gửi **ảnh** (không tính sticker). Nhiều rule cùng khớp một user → dùng rule **đầu tiên** trong list (một reply cho một tin ảnh).
-**Pic2 nội dung \`x\`:** nếu nội dung reply đúng chữ \`x\` thì bot gửi xong sẽ tự xóa tin \`x\` sau vài giây (dùng làm tín hiệu cho bot khác).
+**Pic2 với id userbot (\`self\` hoặc id của chính bot):** reply nội dung X được gửi xong sẽ tự xóa sau vài giây (dùng làm tín hiệu cho bot khác, vd bot kế toán). Rule cho user khác không bị xóa.
 **Pic2 + setforward:** \`/pic2 on [nhóm_đích] self [nội dung]\` — nhận ảnh do chính bot gửi khi /setforward copy sang nhóm đó.
 
 **Commands - Copy hàng loạt (👑 admin, gõ trong nhóm/kênh đích):**
@@ -5225,7 +5225,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     );
   }
 
-  /** Pic2 reply "x": xóa tin x sau vài giây (đủ để các bot khác trong nhóm kịp nhận update). */
+  /** Pic2 trả lời ảnh do chính userbot gửi: xóa tin reply sau vài giây (đủ để các bot khác trong nhóm kịp nhận update). */
   schedulePic2ReplyDelete(chatId, messageId, delayMs = 3000) {
     if (!messageId) return;
     setTimeout(async () => {
@@ -5282,7 +5282,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       message: pic2Config.replyMessage,
       replyTo: message.id,
     });
-    if (String(pic2Config.replyMessage || '').trim().toLowerCase() === 'x') {
+    const myId = Utils.normalizeUserId(me?.id);
+    if (myId && Utils.normalizeUserId(sender.id) === myId) {
       this.schedulePic2ReplyDelete(chatId, replySent?.id);
     }
 
