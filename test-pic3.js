@@ -35,4 +35,19 @@ assert.strictEqual(Utils.getPicFwdRulesForGroup({ pic4Settings: { '-1001234': [{
 assert.strictEqual(Utils.getPicFwdRulesForGroup({ pic4Settings: {} }, 'pic4Settings', '-1').length, 0);
 assert.strictEqual(typeof Utils.classifyVnTransferBillOpenAI, 'function');
 
+const tbl = Utils.formatTable(
+  [{ title: '#', max: 3 }, { title: 'Tên', max: 8 }],
+  [[1, ['Nguyễn Văn A rất dài', 'x']], [2, '小明']]
+).split('\n');
+assert.strictEqual(tbl.length, 5);
+assert.ok(tbl[2].includes('Nguyễn …'));
+assert.ok(tbl.every((l) => Utils.displayWidth(l) <= 3 + 3 + 8));
+const many = Utils.buildTableMessages({
+  title: 'T',
+  columns: [{ title: '#', max: 4 }, { title: 'Tên', max: 20 }],
+  rows: Array.from({ length: 500 }, (_, i) => [i + 1, `Tên ${i}`]),
+});
+assert.ok(many.length > 1 && many.every((m) => m.length <= 3500 && m.includes('<pre>')));
+assert.strictEqual(Utils.escapeHtml('a<b>&'), 'a&lt;b&gt;&amp;');
+
 console.log('pic3 tests OK');

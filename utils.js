@@ -924,6 +924,121 @@ class Utils {
     return [];
   }
 
+  // ================== BẢNG DANH SÁCH (monospace) ==================
+
+  static escapeHtml(text) {
+    return String(text == null ? '' : text)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  /** Độ rộng hiển thị trong ô monospace (CJK/emoji rộng 2, dấu kết hợp 0). */
+  static displayWidth(text) {
+    let w = 0;
+    for (const ch of String(text == null ? '' : text).normalize('NFC')) {
+      const cp = ch.codePointAt(0);
+      if (cp === 0x200d || cp === 0xfe0f || (cp >= 0x300 && cp <= 0x36f)) continue;
+      const wide =
+        (cp >= 0x1100 && cp <= 0x115f) ||
+        (cp >= 0x2e80 && cp <= 0xa4cf) ||
+        (cp >= 0xac00 && cp <= 0xd7a3) ||
+        (cp >= 0xf900 && cp <= 0xfaff) ||
+        (cp >= 0xfe30 && cp <= 0xfe6f) ||
+        (cp >= 0xff00 && cp <= 0xff60) ||
+        (cp >= 0xffe0 && cp <= 0xffe6) ||
+        (cp >= 0x1f300 && cp <= 0x1faff) ||
+        (cp >= 0x20000 && cp <= 0x3fffd);
+      w += wide ? 2 : 1;
+    }
+    return w;
+  }
+
+  static truncateDisplay(text, max) {
+    const s = String(text == null ? '' : text).normalize('NFC');
+    if (Utils.displayWidth(s) <= max) return s;
+    let out = '';
+    let w = 0;
+    for (const ch of s) {
+      const cw = Utils.displayWidth(ch);
+      if (w + cw > max - 1) break;
+      out += ch;
+      w += cw;
+    }
+    return `${out}…`;
+  }
+
+  static cellLines(cell) {
+    const arr = Array.isArray(cell) ? cell : [cell];
+    const lines = arr
+      .map((v) => String(v == null ? '' : v).replace(/[`\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim());
+    return lines.length ? lines : [''];
+  }
+
+  /**
+   * Bảng monospace căn cột. columns: [{ title, max }], rows: mảng ô (chuỗi hoặc mảng dòng).
+   * Trả về văn bản thuần (chưa bọc <pre>).
+   */
+  static formatTable(columns, rows) {
+    const grid = rows.map((row) =>
+      columns.map((col, i) => Utils.cellLines(row[i]).map((l) => Utils.truncateDisplay(l, col.max || 30)))
+    );
+    const widths = columns.map((col, i) => {
+      let w = Utils.displayWidth(col.title);
+      for (const cells of grid) for (const l of cells[i]) w = Math.max(w, Utils.displayWidth(l));
+      return Math.min(w, col.max || 30);
+    });
+    const pad = (s, w) => s + ' '.repeat(Math.max(0, w - Utils.displayWidth(s)));
+    const fmt = (cells) => cells.map((c, i) => pad(c, widths[i])).join(' | ').trimEnd();
+    const out = [fmt(columns.map((c) => c.title)), widths.map((w) => '-'.repeat(w)).join('-+-')];
+    for (const cells of grid) {
+      const height = Math.max(...cells.map((c) => c.length));
+      for (let i = 0; i < height; i++) out.push(fmt(cells.map((c) => c[i] || '')));
+    }
+    return out.join('\n');
+  }
+
+  /**
+   * Một mục bảng (tiêu đề + bảng) thành các tin HTML <= maxLen, tách theo hàng khi quá dài.
+   * @returns {string[]}
+   */
+  static buildTableMessages({ title, columns, rows, maxLen = 3500 }) {
+    const head = title ? `${Utils.escapeHtml(title)}\n` : '';
+    const render = (subset, first) =>
+      `${first ? head : `${head ? Utils.escapeHtml(`${title} (tiếp)`) + '\n' : ''}`}<pre>${Utils.escapeHtml(
+        Utils.formatTable(columns, subset)
+      )}</pre>`;
+    const messages = [];
+    let chunk = [];
+    for (const row of rows) {
+      const candidate = [...chunk, row];
+      if (chunk.length && render(candidate, !messages.length).length > maxLen) {
+        messages.push(render(chunk, !messages.length));
+        chunk = [row];
+      } else {
+        chunk = candidate;
+      }
+    }
+    if (chunk.length || !messages.length) messages.push(render(chunk, !messages.length));
+    return messages;
+  }
+
+  /** Ghép các khối HTML nhỏ vào cùng tin nhắn khi còn chỗ. */
+  static packHtmlBlocks(blocks, maxLen = 3800) {
+    const out = [];
+    let cur = '';
+    for (const b of blocks) {
+      if (cur && cur.length + b.length + 2 > maxLen) {
+        out.push(cur);
+        cur = b;
+      } else {
+        cur = cur ? `${cur}\n\n${b}` : b;
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+
   // ================== PIC3 (QR ngân hàng VN: nhóm A → nhóm B) ==================
 
   static getPicFwdRulesForGroup(settings, settingsKey, groupId) {
