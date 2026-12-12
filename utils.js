@@ -911,13 +911,18 @@ class Utils {
 
   // ================== PIC3 (QR ngân hàng VN: nhóm A → nhóm B) ==================
 
-  static getPic3RulesForGroup(settings, groupId) {
-    if (!settings?.pic3Settings) return [];
+  static getPicFwdRulesForGroup(settings, settingsKey, groupId) {
+    const all = settings?.[settingsKey];
+    if (!all) return [];
     for (const gid of Utils.getAlternateGroupIds(groupId)) {
-      const raw = settings.pic3Settings[gid];
+      const raw = all[gid];
       if (Array.isArray(raw) && raw.length) return raw;
     }
     return [];
+  }
+
+  static getPic3RulesForGroup(settings, groupId) {
+    return Utils.getPicFwdRulesForGroup(settings, 'pic3Settings', groupId);
   }
 
   /**
@@ -974,20 +979,16 @@ class Utils {
     return `${clipped}\n${tail}`;
   }
 
-  /** Hỏi OpenAI vision: ảnh có phải QR nhận tiền ngân hàng Việt Nam không. null khi lỗi. */
-  static async classifyVnBankQrOpenAI({ apiKey, model, imageBuffer, mime }) {
+  /**
+   * Hỏi OpenAI vision một câu hỏi true/false về ảnh. Trả true/false, null khi lỗi.
+   * Model phải trả JSON { "<jsonKey>": true|false, "reason": "..." }.
+   */
+  static async classifyImageOpenAI({ apiKey, model, imageBuffer, mime, instruction, jsonKey, tag }) {
     if (!apiKey) {
-      Utils.log('❌ Pic3: thiếu OPENAI_API_KEY trong .env');
+      Utils.log(`❌ ${tag}: thiếu OPENAI_API_KEY trong .env`);
       return null;
     }
     if (!imageBuffer || !imageBuffer.length) return null;
-    const instruction = [
-      'Nhìn ảnh và cho biết đây có phải ảnh mã QR chuyển khoản/nhận tiền của ngân hàng Việt Nam hay không',
-      '(VietQR, NAPAS 247, QR từ app ngân hàng hoặc ví Việt Nam).',
-      'Chỉ trả JSON dạng {"is_vn_bank_qr": true|false, "reason": "ngắn gọn"}.',
-      'is_vn_bank_qr chỉ true khi ảnh có mã QR rõ ràng và là QR ngân hàng Việt Nam.',
-      'Ảnh thường, ảnh chụp màn hình không có QR, QR của nước khác hoặc QR không phải ngân hàng thì false.',
-    ].join(' ');
     const type = mime || 'image/jpeg';
     try {
       const res = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -1017,18 +1018,48 @@ class Utils {
         }),
       });
       if (!res.ok) {
-        Utils.log(`❌ Pic3 OpenAI HTTP ${res.status}`);
+        Utils.log(`❌ ${tag} OpenAI HTTP ${res.status}`);
         return null;
       }
       const data = await res.json();
       let content = data?.choices?.[0]?.message?.content || '';
       content = String(content).trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
       const parsed = JSON.parse(content);
-      return parsed?.is_vn_bank_qr === true;
+      return parsed?.[jsonKey] === true;
     } catch (error) {
-      Utils.log(`❌ Pic3 OpenAI lỗi: ${error.message}`);
+      Utils.log(`❌ ${tag} OpenAI lỗi: ${error.message}`);
       return null;
     }
+  }
+
+  /** Ảnh có phải QR nhận tiền ngân hàng Việt Nam không (pic3). */
+  static classifyVnBankQrOpenAI(args) {
+    const instruction = [
+      'Nhìn ảnh và cho biết đây có phải ảnh mã QR chuyển khoản/nhận tiền của ngân hàng Việt Nam hay không',
+      '(VietQR, NAPAS 247, QR từ app ngân hàng hoặc ví Việt Nam).',
+      'Chỉ trả JSON dạng {"is_vn_bank_qr": true|false, "reason": "ngắn gọn"}.',
+      'is_vn_bank_qr chỉ true khi ảnh có mã QR rõ ràng và là QR ngân hàng Việt Nam.',
+      'Ảnh thường, ảnh chụp màn hình không có QR, QR của nước khác hoặc QR không phải ngân hàng thì false.',
+    ].join(' ');
+    return Utils.classifyImageOpenAI({ ...args, instruction, jsonKey: 'is_vn_bank_qr', tag: 'Pic3' });
+  }
+
+  /** Ảnh có phải bill/biên lai chuyển khoản ngân hàng bằng VND không (pic4). */
+  static classifyVnTransferBillOpenAI(args) {
+    const instruction = [
+      'Nhìn ảnh và cho biết đây có phải ảnh bill/biên lai chuyển khoản ngân hàng bằng VND hay không',
+      '(ảnh chụp màn hình app ngân hàng hoặc ví Việt Nam báo giao dịch chuyển tiền thành công/chi tiết giao dịch,',
+      'có số tiền bằng VND/đ, người nhận hoặc số tài khoản, thời gian hoặc mã giao dịch).',
+      'Chỉ trả JSON dạng {"is_vnd_transfer_bill": true|false, "reason": "ngắn gọn"}.',
+      'is_vnd_transfer_bill chỉ true khi ảnh là bill chuyển khoản có số tiền VND.',
+      'Ảnh chỉ có mã QR, ảnh thường, tin nhắn chat, bill bằng tiền tệ khác (USDT, CNY, USD...), hoá đơn mua hàng hoặc ảnh không liên quan thì false.',
+    ].join(' ');
+    return Utils.classifyImageOpenAI({
+      ...args,
+      instruction,
+      jsonKey: 'is_vnd_transfer_bill',
+      tag: 'Pic4',
+    });
   }
 
   // ================== COPYALL / NEWCOPY ==================

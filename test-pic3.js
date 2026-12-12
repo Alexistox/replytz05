@@ -31,4 +31,8 @@ assert.deepStrictEqual(Utils.parsePic3Ids('1,2,1,@ab_c').allowed, ['1', '2', '@a
 assert.ok(Utils.parsePic3Ids('').error);
 assert.ok(Utils.parsePic3Ids('1,x y').error);
 
+assert.strictEqual(Utils.getPicFwdRulesForGroup({ pic4Settings: { '-1001234': [{ id: 'r' }] } }, 'pic4Settings', '-1234').length, 1);
+assert.strictEqual(Utils.getPicFwdRulesForGroup({ pic4Settings: {} }, 'pic4Settings', '-1').length, 0);
+assert.strictEqual(typeof Utils.classifyVnTransferBillOpenAI, 'function');
+
 console.log('pic3 tests OK');
