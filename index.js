@@ -1572,6 +1572,8 @@ Tin định dạng giao dịch ngân hàng không dùng làm biểu thức.
 
 **Commands - Pic3 (QR ngân hàng VN nhóm A → nhóm B, 👑 admin):**
 /pic3 on [nhóm A] [nhóm B] [id1,id2,@user] [caption riêng] — Id được phép gửi ảnh ở nhóm A (cách nhau dấu phẩy, không dấu cách). AI xem ảnh là QR ngân hàng VN mới gửi sang B, caption = caption gốc + caption riêng + số thứ tự (#N). Gửi xong bot thả tim ❤ vào ảnh ở nhóm A
+/pic3 add [nhóm A] [ruleId|số] [id1,id2,@user] — Thêm id vào rule đã có (giữ số thứ tự)
+/pic3 del [nhóm A] [ruleId|số] [id1,id2,@user] — Bớt id khỏi rule
 /pic3 list [nhóm A] — Liệt kê rule
 /pic3 off [nhóm A] [ruleId|số] hoặc /pic3 off all [nhóm A] — Xóa rule
 Ví dụ: /pic3 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
@@ -4843,6 +4845,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           '/pic3 on [nhóm A] [nhóm B] [id1,id2,@user] [caption riêng]',
           '/pic3 list [nhóm A]',
           '/pic3 off [nhóm A] [ruleId|số]  |  /pic3 off all [nhóm A]',
+          '/pic3 add [nhóm A] [ruleId|số] [id1,id2,@user] — thêm id vào rule (giữ số thứ tự)',
+          '/pic3 del [nhóm A] [ruleId|số] [id1,id2,@user] — bớt id khỏi rule',
           'Chỉ id được phép gửi ảnh ở nhóm A mới được xét. AI xem ảnh là QR ngân hàng VN mới gửi.',
           'Caption gửi sang B = caption gốc + caption riêng + số thứ tự (#N). Gửi xong thả ❤ vào ảnh ở nhóm A.',
         ].join('\n')
@@ -4852,7 +4856,72 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (action === 'on') return this.handlePic3OnCommand(args.slice(1), chatId, messageId);
     if (action === 'off') return this.handlePic3OffCommand(args.slice(1), chatId, messageId);
     if (action === 'list') return this.handlePic3ListCommand(args.slice(1), chatId, messageId);
-    await this.sendReply(chatId, messageId, '❗ Gõ /pic3 để xem hướng dẫn, hoặc: /pic3 on | off | list');
+    if (action === 'add' || action === 'del') {
+      return this.handlePic3EditIdsCommand(action, args.slice(1), chatId, messageId);
+    }
+    await this.sendReply(chatId, messageId, '❗ Gõ /pic3 để xem hướng dẫn, hoặc: /pic3 on | off | list | add | del');
+  }
+
+  /** /pic3 add|del [nhóm A] [ruleId|số] [id1,id2,@user] — sửa danh sách id, giữ nguyên số thứ tự */
+  async handlePic3EditIdsCommand(action, args, chatId, messageId) {
+    const usage = `❗ /pic3 ${action} [nhóm A] [ruleId|số] [id1,id2,@user]`;
+    const [groupId, selector, idsRaw] = args;
+    if (!groupId || !/^-?\d+$/.test(groupId) || !selector || !idsRaw) {
+      await this.sendReply(chatId, messageId, usage);
+      return;
+    }
+    const ids = Utils.parsePic3Ids(idsRaw);
+    if (ids.error) {
+      await this.sendReply(chatId, messageId, `❌ ${ids.error}\n${usage}`);
+      return;
+    }
+    const key = Object.keys(this.settings.pic3Settings || {}).find((gid) =>
+      Utils.getAlternateGroupIds(groupId).includes(gid)
+    );
+    const rules = key ? this.settings.pic3Settings[key] : null;
+    if (!Array.isArray(rules) || !rules.length) {
+      await this.sendReply(chatId, messageId, `❌ Không có rule pic3 cho nhóm \`${groupId}\``);
+      return;
+    }
+    let rule = rules.find((r) => r.id === selector);
+    if (!rule && /^\d+$/.test(selector)) rule = rules[parseInt(selector, 10) - 1];
+    if (!rule) {
+      await this.sendReply(chatId, messageId, `❌ Không thấy rule \`${selector}\` trong nhóm \`${groupId}\``);
+      return;
+    }
+
+    const current = Array.isArray(rule.allowed) ? rule.allowed : [];
+    if (action === 'add') {
+      const have = new Set(current.map((t) => t.toLowerCase()));
+      const added = ids.allowed.filter((t) => !have.has(t.toLowerCase()));
+      rule.allowed = [...current, ...added];
+      Utils.saveSettings(this.settings);
+      await this.sendReply(
+        chatId,
+        messageId,
+        `✅ Rule \`${rule.id}\`: thêm ${added.length ? added.join(', ') : '(không có id mới)'}\nId được phép: ${rule.allowed.join(', ')}`
+      );
+      return;
+    }
+
+    const drop = new Set(ids.allowed.map((t) => t.toLowerCase()));
+    const kept = current.filter((t) => !drop.has(t.toLowerCase()));
+    if (!kept.length) {
+      await this.sendReply(
+        chatId,
+        messageId,
+        `❌ Không thể bỏ hết id. Dùng /pic3 off ${groupId} ${rule.id} nếu muốn xoá rule`
+      );
+      return;
+    }
+    const removed = current.length - kept.length;
+    rule.allowed = kept;
+    Utils.saveSettings(this.settings);
+    await this.sendReply(
+      chatId,
+      messageId,
+      `✅ Rule \`${rule.id}\`: bỏ ${removed} id\nId được phép: ${rule.allowed.join(', ')}`
+    );
   }
 
   async handlePic3OnCommand(args, chatId, messageId) {

@@ -27,4 +27,8 @@ assert.strictEqual(Utils.getPic3RulesForGroup(settings, '-1001234').length, 1);
 assert.strictEqual(Utils.getPic3RulesForGroup(settings, '-100-1234'.replace('-100-', '-100')).length, 1);
 assert.strictEqual(Utils.getPic3RulesForGroup(settings, '-999').length, 0);
 
+assert.deepStrictEqual(Utils.parsePic3Ids('1,2,1,@ab_c').allowed, ['1', '2', '@ab_c']);
+assert.ok(Utils.parsePic3Ids('').error);
+assert.ok(Utils.parsePic3Ids('1,x y').error);
+
 console.log('pic3 tests OK');

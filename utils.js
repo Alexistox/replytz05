@@ -934,7 +934,19 @@ class Utils {
     if (Utils.getAlternateGroupIds(sourceGroupId).includes(String(destGroupId))) {
       return { error: 'Nhóm A và nhóm B phải khác nhau' };
     }
-    const allowed = String(idsRaw)
+    const ids = Utils.parsePic3Ids(idsRaw);
+    if (ids.error) return ids;
+    return {
+      sourceGroupId,
+      destGroupId,
+      allowed: ids.allowed,
+      caption: args.slice(3).join(' ').trim(),
+    };
+  }
+
+  /** "123,@user,self" → { allowed: [...] } hoặc { error } */
+  static parsePic3Ids(idsRaw) {
+    const allowed = String(idsRaw || '')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
@@ -946,12 +958,7 @@ class Utils {
         ['self', 'me', '@me'].includes(token.toLowerCase());
       if (!ok) return { error: `Id không hợp lệ: ${token}` };
     }
-    return {
-      sourceGroupId,
-      destGroupId,
-      allowed,
-      caption: args.slice(3).join(' ').trim(),
-    };
+    return { allowed: Array.from(new Set(allowed)) };
   }
 
   /** Caption gốc + caption riêng + số thứ tự (luôn có số thứ tự). Giới hạn 1024 ký tự của Telegram. */
