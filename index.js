@@ -5643,6 +5643,89 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     );
   }
 
+  /**
+   * /pic3 to5 [nhóm A] [ruleId|số|all] — chuyển rule pic3 → pic5
+   * /pic5 to3 [nhóm A] [ruleId|số|all] — chuyển rule pic5 → pic3
+   * Giữ nguyên id, dest, allowed, caption, counter/sent/freeSeqs (picLinks vẫn khớp ruleId).
+   */
+  async handlePicFwdConvertCommand(kindKey, action, args, chatId, messageId) {
+    const fromKey = kindKey;
+    const toKey = action === 'to5' ? 'pic5' : 'pic3';
+    const from = this.picKind(fromKey);
+    const to = this.picKind(toKey);
+    const usage = `❗ /${from.cmd} ${action} [nhóm A] [ruleId|số|all]`;
+    const [groupId, selector] = args;
+    if (!groupId || !/^-?\d+$/.test(groupId) || !selector) {
+      await this.sendReply(chatId, messageId, usage);
+      return;
+    }
+
+    if (!this.settings[from.settingsKey]) this.settings[from.settingsKey] = {};
+    if (!this.settings[to.settingsKey]) this.settings[to.settingsKey] = {};
+
+    const fromGid = this.picFwdGroupKey(from, groupId);
+    const fromRules = fromGid ? this.settings[from.settingsKey][fromGid] : null;
+    if (!Array.isArray(fromRules) || !fromRules.length) {
+      await this.sendReply(chatId, messageId, `❌ Không có rule ${from.cmd} cho nhóm \`${groupId}\``);
+      return;
+    }
+
+    let picked = [];
+    if (String(selector).toLowerCase() === 'all') {
+      picked = [...fromRules];
+    } else {
+      let rule = fromRules.find((r) => r.id === selector);
+      if (!rule && /^\d+$/.test(selector)) rule = fromRules[parseInt(selector, 10) - 1];
+      if (!rule) {
+        await this.sendReply(chatId, messageId, `❌ Không thấy rule \`${selector}\` ${from.cmd} trong nhóm \`${groupId}\``);
+        return;
+      }
+      picked = [rule];
+    }
+
+    const toGid =
+      this.picFwdGroupKey(to, groupId) ||
+      fromGid ||
+      String(groupId);
+    if (!Array.isArray(this.settings[to.settingsKey][toGid])) {
+      this.settings[to.settingsKey][toGid] = [];
+    }
+    const destList = this.settings[to.settingsKey][toGid];
+    const moved = [];
+    for (const rule of picked) {
+      if (destList.some((r) => r.id === rule.id)) {
+        await this.sendReply(
+          chatId,
+          messageId,
+          `❌ Rule \`${rule.id}\` đã có trong ${to.cmd} nhóm \`${toGid}\` — bỏ qua`
+        );
+        continue;
+      }
+      const idx = fromRules.indexOf(rule);
+      if (idx >= 0) fromRules.splice(idx, 1);
+      destList.push(rule);
+      moved.push(rule.id);
+    }
+
+    if (!fromRules.length && fromGid) {
+      delete this.settings[from.settingsKey][fromGid];
+    }
+    Utils.saveSettings(this.settings);
+
+    if (!moved.length) {
+      await this.sendReply(chatId, messageId, `⚠️ Không chuyển được rule nào (${from.cmd} → ${to.cmd})`);
+      return;
+    }
+    await this.sendReply(
+      chatId,
+      messageId,
+      `✅ Đã đổi ${moved.length} rule ${from.cmd} → ${to.cmd} (nhóm A \`${groupId}\`):\n` +
+        moved.map((id) => `• \`${id}\``).join('\n') +
+        `\nGiữ nguyên id người gửi, caption, số #N trong ngày.`
+    );
+    Utils.log(`🔁 ${from.label}→${to.label}: group=${groupId} rules=${moved.join(',')}`);
+  }
+
   /** /picN add|del [nhóm A] [ruleId|số] [id1,id2,@user] — sửa danh sách id, giữ nguyên số thứ tự */
   async handlePicFwdEditIdsCommand(kindKey, action, args, chatId, messageId) {
     const kind = this.picKind(kindKey);
