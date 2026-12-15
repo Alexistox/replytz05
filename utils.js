@@ -1309,6 +1309,24 @@ class Utils {
     };
   }
 
+  /** Danh sách model OpenRouter: primary rồi fallback (vd Gemini → Qwen). */
+  static getOpenRouterVisionModels() {
+    const config = require('./config');
+    const primary = config.openrouterModel || 'google/gemini-2.5-flash-lite';
+    const fallbacks = Array.isArray(config.openrouterFallbackModels)
+      ? config.openrouterFallbackModels
+      : [];
+    const seen = new Set();
+    const models = [];
+    for (const m of [primary, ...fallbacks]) {
+      const id = String(m || '').trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      models.push(id);
+    }
+    return models;
+  }
+
   static hasVisionLlmKey() {
     const or = Utils.getVisionLlmConfig();
     if (or.apiKey) return true;
@@ -1329,6 +1347,7 @@ class Utils {
       headers['HTTP-Referer'] = 'https://github.com/Alexistox/replytz05';
       headers['X-Title'] = 'replytz05-userbot';
     }
+    const label = `${cfg.provider}/${cfg.model}`;
     try {
       const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
         method: 'POST',
@@ -1346,19 +1365,19 @@ class Utils {
         try {
           detail = String((await res.text()) || '').slice(0, 200);
         } catch (_) {}
-        Utils.log(`❌ ${tag} ${cfg.provider} HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
+        Utils.log(`❌ ${tag} ${label} HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
         return null;
       }
       return await res.json();
     } catch (error) {
-      Utils.log(`❌ ${tag} ${cfg.provider} lỗi: ${error.message}`);
+      Utils.log(`❌ ${tag} ${label} lỗi: ${error.message}`);
       return null;
     }
   }
 
   /**
    * chat/completions JSON cho classify/extract ảnh.
-   * Ưu tiên OpenRouter; lỗi (vd 429) thì fallback OpenAI nếu có key.
+   * OpenRouter: Gemini → Qwen (và model fallback khác); rồi OpenAI nếu có key.
    * @returns {Promise<object|null>} raw API JSON hoặc null
    */
   static async visionChatCompletions({ messages, tag, timeoutMs = 25000 }) {
@@ -1367,13 +1386,24 @@ class Utils {
       Utils.log(`❌ ${tag}: thiếu OPENROUTER_API_KEY hoặc OPENAI_API_KEY trong .env`);
       return null;
     }
-    const data = await Utils.visionChatCompletionsOnce(cfg, { messages, tag, timeoutMs });
-    if (data) return data;
-    if (cfg.provider !== 'openrouter') return null;
-    const openaiCfg = Utils.getVisionLlmConfig({ preferOpenai: true });
-    if (!openaiCfg.apiKey) return null;
-    Utils.log(`⚠️ ${tag}: OpenRouter lỗi → fallback OpenAI/${openaiCfg.model}`);
-    return Utils.visionChatCompletionsOnce(openaiCfg, { messages, tag, timeoutMs });
+    if (cfg.provider === 'openrouter') {
+      const models = Utils.getOpenRouterVisionModels();
+      for (let i = 0; i < models.length; i++) {
+        const model = models[i];
+        const data = await Utils.visionChatCompletionsOnce(
+          { ...cfg, model },
+          { messages, tag, timeoutMs }
+        );
+        if (data) return data;
+        const next = models[i + 1];
+        if (next) Utils.log(`⚠️ ${tag}: OpenRouter/${model} lỗi → thử ${next}`);
+      }
+      const openaiCfg = Utils.getVisionLlmConfig({ preferOpenai: true });
+      if (!openaiCfg.apiKey) return null;
+      Utils.log(`⚠️ ${tag}: OpenRouter hết model → fallback OpenAI/${openaiCfg.model}`);
+      return Utils.visionChatCompletionsOnce(openaiCfg, { messages, tag, timeoutMs });
+    }
+    return Utils.visionChatCompletionsOnce(cfg, { messages, tag, timeoutMs });
   }
 
   /**
