@@ -1754,7 +1754,8 @@ Ví dụ: /pic4 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 **Commands - Pic5 (tạo VietQR có số tiền, nhóm A → nhóm B, 👑 admin):**
 Giống /pic3 (kể cả liên kết Pic4) nhưng tạo ảnh VietQR compact2 gửi sang B + #N.
 Đổi chế độ: \`/pic3 to5 [nhóm A] [ruleId|số|all]\`, \`/pic5 to3 [nhóm A] [ruleId|số|all]\`.
-\`/pic5 noidung [nội dung]\` — ghi chú addInfo trên VietQR (toàn bot). \`/pic5 noidung\` hoặc \`off\` để tắt.
+\`/pic5 noidung [nội dung]\` — ghi chú addInfo trên VietQR + hiện trên caption (toàn bot).
+\`/pic5 noidung [nhóm A] [nội dung]\` — ghi chú theo nhóm A (ưu tiên hơn toàn bot). \`off\` / trống để tắt.
 Ví dụ: /pic5 on -1001111111111 -1002222222222 123456789,@user
 
 **Lưu ý Pic2:** chỉ chạy khi user gửi **ảnh** (không tính sticker). Nhiều rule cùng khớp một user → dùng rule **đầu tiên** trong list (một reply cho một tin ảnh).
@@ -5619,9 +5620,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             : []),
           ...(c === 'pic5'
             ? [
-                `/${c} noidung [nội dung] — ghi chú addInfo trên VietQR (toàn bot)`,
-                `/${c} noidung | /${c} noidung off — tắt ghi chú QR`,
-                `Ghi chú QR hiện tại: ${this.getPic5QrRemark() || '(trống)'}`,
+                `/${c} noidung [nội dung] — ghi chú VietQR + caption (toàn bot)`,
+                `/${c} noidung [nhóm A] [nội dung] — ghi chú theo nhóm A (ưu tiên hơn toàn bot)`,
+                `/${c} noidung | /${c} noidung off — tắt ghi chú toàn bot`,
+                `/${c} noidung [nhóm A] off — tắt ghi chú nhóm A`,
+                ...this.formatPic5QrRemarkHelpLines(),
               ]
             : []),
           `Chỉ id được phép gửi ảnh ở nhóm A mới được xét. AI xem ảnh là ${kind.what} mới gửi.`,
@@ -5629,6 +5632,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             ? [`Cũng xét tin text là ${kind.textWhat} (số TK + ngân hàng + tên chủ TK): AI xác nhận thì gửi lại nguyên văn.`]
             : []),
           'Caption gửi sang B = caption gốc + caption riêng + số thứ tự (#N, reset về 1 lúc 0h giờ VN mỗi ngày). Gửi xong thả ❤ vào tin ở nhóm A.',
+          ...(c === 'pic5'
+            ? ['Pic5: thêm dòng ghi chú noidung vào caption (cùng nội dung addInfo trên VietQR).']
+            : []),
         ].join('\n')
       );
       return;
@@ -5655,22 +5661,97 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     );
   }
 
-  getPic5QrRemark() {
+  formatPic5QrRemarkHelpLines() {
+    const lines = [`Ghi chú toàn bot: ${this.getPic5QrRemark() || '(trống)'}`];
+    const byGroup = this.settings.pic5QrRemarksByGroup || {};
+    const entries = Object.entries(byGroup)
+      .map(([gid, text]) => [gid, String(text || '').trim()])
+      .filter(([, text]) => text);
+    if (!entries.length) {
+      lines.push('Ghi chú theo nhóm A: (không)');
+      return lines;
+    }
+    lines.push('Ghi chú theo nhóm A:');
+    for (const [gid, text] of entries.slice(0, 20)) {
+      lines.push(`- ${gid}: ${text}`);
+    }
+    if (entries.length > 20) lines.push(`… (+${entries.length - 20} nhóm)`);
+    return lines;
+  }
+
+  /** Ghi chú VietQR/caption: ưu tiên theo nhóm A, không thì toàn bot. */
+  getPic5QrRemark(groupId) {
+    const byGroup = this.settings.pic5QrRemarksByGroup || {};
+    if (groupId != null && groupId !== '') {
+      const alts = new Set(Utils.getAlternateGroupIds(groupId).map(String));
+      for (const [gid, text] of Object.entries(byGroup)) {
+        if (!alts.has(String(gid))) continue;
+        const v = String(text || '').trim();
+        if (v) return v;
+      }
+    }
     return String(this.settings.pic5QrRemark || '').trim();
   }
 
-  /** /pic5 noidung [nội dung] — ghi chú addInfo trên VietQR (toàn bot). Trống / off = tắt. */
+  /** Caption pic5 = caption pic3 + dòng noidung (nếu có, tránh trùng caption gốc). */
+  buildPic5FwdCaption(original, ruleCaption, seq, remark, maxLen = 1024) {
+    const note = String(remark || '').trim();
+    const orig = String(original || '');
+    const parts = [ruleCaption];
+    if (note && !orig.includes(note)) parts.push(note);
+    const custom = parts
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+      .join('\n');
+    return Utils.buildPic3Caption(original, custom, seq, maxLen);
+  }
+
+  /**
+   * /pic5 noidung [nội dung] — toàn bot
+   * /pic5 noidung [nhóm A] [nội dung] — theo nhóm A
+   * Trống / off = tắt (toàn bot hoặc nhóm A).
+   */
   async handlePic5NoiDungCommand(args, chatId, messageId) {
-    const raw = (args || []).join(' ').trim();
+    const tokens = (args || []).map((s) => String(s || '').trim()).filter(Boolean);
+    const groupId = tokens[0] && /^-?\d+$/.test(tokens[0]) ? tokens[0] : null;
+    const raw = (groupId ? tokens.slice(1) : tokens).join(' ').trim();
+
+    if (groupId) {
+      if (!this.settings.pic5QrRemarksByGroup) this.settings.pic5QrRemarksByGroup = {};
+      const map = this.settings.pic5QrRemarksByGroup;
+      if (!raw || /^off$/i.test(raw)) {
+        delete map[groupId];
+        for (const alt of Utils.getAlternateGroupIds(groupId)) {
+          delete map[String(alt)];
+        }
+        if (!Object.keys(map).length) delete this.settings.pic5QrRemarksByGroup;
+        Utils.saveSettings(this.settings);
+        await this.sendReply(
+          chatId,
+          messageId,
+          `✅ Đã tắt ghi chú VietQR pic5 cho nhóm A \`${groupId}\`.`
+        );
+        return;
+      }
+      map[groupId] = raw;
+      Utils.saveSettings(this.settings);
+      await this.sendReply(
+        chatId,
+        messageId,
+        `✅ Ghi chú VietQR pic5 nhóm A \`${groupId}\` (QR + caption):\n${raw}`
+      );
+      return;
+    }
+
     if (!raw || /^off$/i.test(raw)) {
       delete this.settings.pic5QrRemark;
       Utils.saveSettings(this.settings);
-      await this.sendReply(chatId, messageId, '✅ Đã tắt ghi chú VietQR (pic5 noidung).');
+      await this.sendReply(chatId, messageId, '✅ Đã tắt ghi chú VietQR (pic5 noidung toàn bot).');
       return;
     }
     this.settings.pic5QrRemark = raw;
     Utils.saveSettings(this.settings);
-    await this.sendReply(chatId, messageId, `✅ Ghi chú VietQR (pic5):\n${raw}`);
+    await this.sendReply(chatId, messageId, `✅ Ghi chú VietQR pic5 toàn bot (QR + caption):\n${raw}`);
   }
 
   /**
@@ -6063,7 +6144,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     let seedInfo = null;
     if (kind.renderVietQr) {
       seedInfo = await this.extractPic5InfoFromPhoto(buffer, mime, message);
-      const qrRemark = this.getPic5QrRemark();
+      const qrRemark = this.getPic5QrRemark(chatId);
       seedInfo = {
         ...(seedInfo || {}),
         remark: (seedInfo && seedInfo.remark) || qrRemark || '',
@@ -6095,7 +6176,14 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
 
     const seq = Utils.nextPicFwdSeq(rule);
-    const caption = Utils.buildPic3Caption(message.message || message.text || '', rule.caption, seq);
+    const caption = kind.renderVietQr
+      ? this.buildPic5FwdCaption(
+          message.message || message.text || '',
+          rule.caption,
+          seq,
+          (seedInfo && seedInfo.remark) || this.getPic5QrRemark(chatId)
+        )
+      : Utils.buildPic3Caption(message.message || message.text || '', rule.caption, seq);
     let sentMessage = null;
     try {
       const { CustomFile } = require('telegram/client/uploads');
@@ -6188,13 +6276,13 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           bank: parsed.bankName,
           bin: parsed.bankCode,
           amount: parsed.amount > 0 ? parsed.amount : null,
-          // Ưu tiên remark trong tin; không có thì dùng /pic5 noidung
-          remark: String(parsed.remark || '').trim() || this.getPic5QrRemark() || '',
+          // Ưu tiên remark trong tin; không có thì dùng /pic5 noidung (nhóm A → toàn bot)
+          remark: String(parsed.remark || '').trim() || this.getPic5QrRemark(chatId) || '',
         };
         const built = await Utils.buildVietQrPng(seedInfo);
         if (built.ok) {
           const seq = Utils.nextPicFwdSeq(rule);
-          const caption = Utils.buildPic3Caption(text, rule.caption, seq);
+          const caption = this.buildPic5FwdCaption(text, rule.caption, seq, seedInfo.remark);
           let sentMessage = null;
           try {
             const { CustomFile } = require('telegram/client/uploads');
@@ -6433,17 +6521,24 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
 
   async applyPicFwdLateAmount(entry, originalText) {
     const kind = this.picKind(entry.kindKey);
-    const caption = Utils.buildPic3Caption(originalText, entry.rule.caption, entry.seq);
     const amount = Utils.parseVndAmount(originalText);
     try {
       if (kind.renderVietQr) {
         const record = this.picLinks.find(
           (r) => r.ruleId === entry.rule.id && r.destMessageId === entry.destMessageId
         );
+        const remark =
+          (record?.info && record.info.remark) || this.getPic5QrRemark(entry.chatId) || '';
+        const caption = this.buildPic5FwdCaption(
+          originalText,
+          entry.rule.caption,
+          entry.seq,
+          remark
+        );
         const base = {
           ...(record?.info || {}),
           amount: amount || record?.info?.amount || null,
-          remark: (record?.info && record.info.remark) || this.getPic5QrRemark() || '',
+          remark,
         };
         const built = await Utils.buildVietQrPng(base);
         if (built.ok) {
@@ -6468,6 +6563,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           this.updatePicLinkAmount(entry.rule, entry.destMessageId, originalText);
         }
       } else {
+        const caption = Utils.buildPic3Caption(originalText, entry.rule.caption, entry.seq);
         await this.client.editMessage(entry.destGroupId, { message: entry.destMessageId, text: caption });
         this.updatePicLinkAmount(entry.rule, entry.destMessageId, originalText);
       }
