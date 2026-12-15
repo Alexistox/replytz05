@@ -5935,6 +5935,20 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
+  async extractPic5InfoFromPhoto(buffer, mime, message) {
+    const captionAmount = Utils.parseVndAmount(message.message || message.text || '');
+    const qr = buffer ? Utils.decodeVietQr(buffer) : null;
+    const ai = await Utils.extractTransferInfoOpenAI({
+      apiKey: config.openaiApiKey,
+      model: config.openaiModel,
+      imageBuffer: buffer,
+      mime,
+      role: 'qr',
+      tag: 'Pic5',
+    });
+    return Utils.mergeQrInfo({ ai, qr, captionAmount });
+  }
+
   async checkPicFwdMessage(kindKey, message) {
     const kind = this.picKind(kindKey);
     try {
