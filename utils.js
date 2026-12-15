@@ -2864,6 +2864,7 @@ class Utils {
       info.remark || ''
     );
     const buffer = await Utils.fetchVietQRImage(url);
+    const remark = String(info.remark || '').trim();
     return {
       ok: true,
       buffer,
@@ -2874,6 +2875,7 @@ class Utils {
         bank: Utils.VIETQR_BANKS[bankCode] || info.bank || null,
         bin: bankCode,
         amount: amount > 0 ? amount : null,
+        ...(remark ? { remark } : {}),
       },
     };
   }
