@@ -1291,9 +1291,9 @@ class Utils {
   }
 
   /** Cấu hình LLM đọc ảnh (pic/card): OpenRouter+Gemini nếu có key, không thì OpenAI. */
-  static getVisionLlmConfig() {
+  static getVisionLlmConfig({ preferOpenai = false } = {}) {
     const config = require('./config');
-    if (config.openrouterApiKey) {
+    if (!preferOpenai && config.openrouterApiKey) {
       return {
         provider: 'openrouter',
         apiKey: config.openrouterApiKey,
@@ -1310,19 +1310,17 @@ class Utils {
   }
 
   static hasVisionLlmKey() {
-    return Boolean(Utils.getVisionLlmConfig().apiKey);
+    const or = Utils.getVisionLlmConfig();
+    if (or.apiKey) return true;
+    return Boolean(Utils.getVisionLlmConfig({ preferOpenai: true }).apiKey);
   }
 
   /**
-   * chat/completions JSON cho classify/extract ảnh.
-   * @returns {Promise<object|null>} raw API JSON hoặc null
+   * Một lần gọi chat/completions.
+   * @returns {Promise<object|null>}
    */
-  static async visionChatCompletions({ messages, tag, timeoutMs = 25000 }) {
-    const cfg = Utils.getVisionLlmConfig();
-    if (!cfg.apiKey) {
-      Utils.log(`❌ ${tag}: thiếu OPENROUTER_API_KEY hoặc OPENAI_API_KEY trong .env`);
-      return null;
-    }
+  static async visionChatCompletionsOnce(cfg, { messages, tag, timeoutMs = 25000 }) {
+    if (!cfg?.apiKey) return null;
     const headers = {
       Authorization: `Bearer ${cfg.apiKey}`,
       'Content-Type': 'application/json',
@@ -1356,6 +1354,26 @@ class Utils {
       Utils.log(`❌ ${tag} ${cfg.provider} lỗi: ${error.message}`);
       return null;
     }
+  }
+
+  /**
+   * chat/completions JSON cho classify/extract ảnh.
+   * Ưu tiên OpenRouter; lỗi (vd 429) thì fallback OpenAI nếu có key.
+   * @returns {Promise<object|null>} raw API JSON hoặc null
+   */
+  static async visionChatCompletions({ messages, tag, timeoutMs = 25000 }) {
+    const cfg = Utils.getVisionLlmConfig();
+    if (!cfg.apiKey) {
+      Utils.log(`❌ ${tag}: thiếu OPENROUTER_API_KEY hoặc OPENAI_API_KEY trong .env`);
+      return null;
+    }
+    const data = await Utils.visionChatCompletionsOnce(cfg, { messages, tag, timeoutMs });
+    if (data) return data;
+    if (cfg.provider !== 'openrouter') return null;
+    const openaiCfg = Utils.getVisionLlmConfig({ preferOpenai: true });
+    if (!openaiCfg.apiKey) return null;
+    Utils.log(`⚠️ ${tag}: OpenRouter lỗi → fallback OpenAI/${openaiCfg.model}`);
+    return Utils.visionChatCompletionsOnce(openaiCfg, { messages, tag, timeoutMs });
   }
 
   /**
