@@ -1748,11 +1748,11 @@ Ví dụ: /pic3 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic4 (bill chuyển khoản VND nhóm A → nhóm B, 👑 admin):**
 Giống hệt /pic3 (on, add, del, list, off) nhưng AI xác nhận ảnh là bill chuyển khoản VND mới gửi sang B. Số thứ tự #N tính riêng.
-**Liên kết Pic3 ↔ Pic4:** nếu pic4 có nhóm ngược với một pic3 (pic3 A→B, pic4 B→A, vd \`/pic3 on A B ...\` và \`/pic4 on B A ...\`), khi bill từ B gửi về A bot dùng AI đọc số tiền, STK, tên, ngân hàng trên bill và so với QR pic3 chưa có bill; xác định được đúng 1 QR thì bill được gửi dạng **reply vào QR gốc ở nhóm A**, không đủ thông tin thì gửi bình thường (không reply). Dữ liệu QR lưu 72 giờ trong file pic-links.json.
+**Liên kết Pic3/Pic5 ↔ Pic4:** nếu pic4 có nhóm ngược với một pic3 hoặc pic5 (A→B, pic4 B→A), khi bill từ B gửi về A bot khớp QR chưa có bill rồi **reply vào QR gốc ở nhóm A**. Dữ liệu QR lưu 72 giờ trong file pic-links.json.
 Ví dụ: /pic4 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic5 (tạo VietQR có số tiền, nhóm A → nhóm B, 👑 admin):**
-Giống /pic3 nhưng tạo ảnh VietQR compact2 gửi sang B + #N; vẫn khớp pic4.
+Giống /pic3 (kể cả liên kết Pic4) nhưng tạo ảnh VietQR compact2 gửi sang B + #N.
 Đổi chế độ: \`/pic3 to5 [nhóm A] [ruleId|số|all]\`, \`/pic5 to3 [nhóm A] [ruleId|số|all]\`.
 Ví dụ: /pic5 on -1001111111111 -1002222222222 123456789,@user
 
@@ -6235,9 +6235,12 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
-  async recordPicLink(rule, chatId, message, destMessageId, seq, { buffer, mime, text, seedInfo, tag }
- = {}) {
-    const captionAmount = Utils.parseVndAmount(message.message || message.text || '');
+  async recordPicLink(rule, chatId, message, destMessageId, seq, { buffer, mime, text, seedInfo, tag } = {}) {
+    const label = tag || 'Pic3';
+    const captionAmount =
+      (seedInfo && seedInfo.amount) ||
+      Utils.parseVndAmount(message.message || message.text || '') ||
+      null;
     const record = {
       id: `${rule.id}_${destMessageId}`,
       ruleId: rule.id,
@@ -6247,13 +6250,38 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       destMessageId,
       seq,
       captionAmount,
-      info: { amount: captionAmount || null, account: null, name: null, bank: null },
+      info: {
+        amount: captionAmount || null,
+        account: seedInfo?.account || null,
+        name: seedInfo?.name || null,
+        bank: seedInfo?.bank || null,
+        ...(seedInfo?.bin ? { bin: seedInfo.bin } : {}),
+      },
       createdAt: Date.now(),
       billedAt: null,
     };
     this.picLinks.push(record);
     Utils.savePicLinks(this.picLinks);
     Utils.savePicDebugImage('qr', buffer, mime, `${chatId}_${message.id}`);
+
+    // Pic5: đã có seedInfo từ VietQR → dùng luôn (khớp Pic4 giống Pic3)
+    if (seedInfo && seedInfo.account && (seedInfo.bin || seedInfo.bank)) {
+      record.info = {
+        amount: seedInfo.amount || captionAmount || null,
+        account: seedInfo.account,
+        name: seedInfo.name || null,
+        bank: seedInfo.bank || null,
+        ...(seedInfo.bin ? { bin: seedInfo.bin } : {}),
+      };
+      record.qrDecoded = true;
+      Utils.savePicLinks(this.picLinks);
+      Utils.log(
+        `🔎 ${label} #${seq}: VietQR sẵn → tiền=${record.info.amount || '-'} ` +
+          `stk=${record.info.account ? Utils.maskAccount(record.info.account) : '-'} ` +
+          `tên=${record.info.name || '-'} nh=${record.info.bank || '-'}`
+      );
+      return;
+    }
 
     const qr = buffer ? Utils.decodeVietQr(buffer) : null;
     const ai = await Utils.extractTransferInfoOpenAI({
@@ -6263,17 +6291,17 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       mime,
       text,
       role: 'qr',
-      tag: 'Pic3',
+      tag: label,
     });
     const captionNow = record.captionAmount;
     record.info = Utils.mergeQrInfo({ ai, qr, captionAmount: captionNow });
     record.qrDecoded = !!qr;
     if (qr && qr.amount && captionNow && qr.amount !== captionNow) {
-      Utils.log(`⚠️ Pic3 #${seq}: số tiền caption ${captionNow} khác mã QR ${qr.amount}, lấy theo caption`);
+      Utils.log(`⚠️ ${label} #${seq}: số tiền caption ${captionNow} khác mã QR ${qr.amount}, lấy theo caption`);
     }
     Utils.savePicLinks(this.picLinks);
     Utils.log(
-      `🔎 Pic3 #${seq}: QR ${qr ? 'đọc được mã' : 'không đọc được mã'}, AI ${ai ? 'ok' : 'null'} → ` +
+      `🔎 ${label} #${seq}: QR ${qr ? 'đọc được mã' : 'không đọc được mã'}, AI ${ai ? 'ok' : 'null'} → ` +
         `tiền=${record.info.amount || '-'} stk=${record.info.account ? Utils.maskAccount(record.info.account) : '-'} ` +
         `tên=${record.info.name || '-'} nh=${record.info.bank || '-'}`
     );
@@ -6282,7 +6310,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   async resolvePicQrLink(rule, chatId, buffer, mime) {
     const candidates = Utils.getLinkedPicQrRecords(this.picLinks, chatId, rule.destGroupId);
     if (!candidates.length) {
-      Utils.log('ℹ️ Pic4: không có QR pic3 nào đang chờ bill, gửi không reply');
+      Utils.log('ℹ️ Pic4: không có QR pic3/pic5 nào đang chờ bill, gửi không reply');
       return null;
     }
     Utils.savePicDebugImage('bill', buffer, mime, `${chatId}`);
