@@ -1070,6 +1070,14 @@ class BankTransactionUserbot {
         }
         await this.handlePicFwdCommand('pic5', args, chatId, messageId);
         break;
+
+      case '/pin':
+        if (!this.isOwnerOrAdmin(originalMessage.senderId?.toString())) {
+          await this.sendReply(chatId, messageId, '');
+          return;
+        }
+        await this.handlePicFwdPinCommand(args, chatId, messageId);
+        break;
       
       case '/trigger':
         if (!this.isOwnerOrAdmin(originalMessage.senderId?.toString())) {
@@ -1639,6 +1647,7 @@ class BankTransactionUserbot {
 /admin - Admin management 👑
 /groups - Danh sách groups 👑
 /pic2 - Cấu hình pic2 👑
+/pin on|off [id,id] — ghim số ảnh Pic3/Pic4/Pic5 của đúng các nhóm đó 👑
 /pic3 - QR ngân hàng VN nhóm A → nhóm B 👑
 /pic4 - Bill chuyển khoản VND nhóm A → nhóm B 👑
 /pic5 - Tạo VietQR (có số tiền) nhóm A → nhóm B; /pic5 noidung [ghi chú QR] 👑
@@ -5744,6 +5753,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             ? [`Cũng xét tin text là ${kind.textWhat} (số TK + ngân hàng + tên chủ TK): AI xác nhận thì gửi lại nguyên văn.`]
             : []),
           'Caption gửi sang B = caption gốc + caption riêng + số thứ tự (#N, reset về 1 lúc 0h giờ VN mỗi ngày). Gửi xong thả ❤ vào tin ở nhóm A.',
+          ...(c === 'pic3' || c === 'pic5'
+            ? ['Tin ghim số ảnh chỉ hiện khi /pin on đúng id nhóm. Tin ghim ghi dd/mm rồi số ảnh trên cùng một dòng. Tin ghim cũ giữ nguyên qua ngày; ảnh đầu tiên của ngày mới mới gửi tin ghim mới.']
+            : []),
           ...(c === 'pic5'
             ? ['Pic5: thêm dòng ghi chú noidung vào caption (cùng nội dung addInfo trên VietQR).']
             : []),
@@ -5954,6 +5966,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         `\nGiữ nguyên id người gửi, caption, số #N trong ngày.`
     );
     Utils.log(`🔁 ${from.label}→${to.label}: group=${groupId} rules=${moved.join(',')}`);
+    this.schedulePicFwdPinUpdate(groupId);
   }
 
   /** /picN add|del [nhóm A] [ruleId|số] [id1,id2,@user] — sửa danh sách id, giữ nguyên số thứ tự */
@@ -6051,6 +6064,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       `✅ Rule \`${rule.id}\`: tin tiếp theo sẽ là #${next}, rồi #${next + 1}, #${next + 2}`
     );
     Utils.log(`🔢 ${kind.label} seq ${rule.id}: tin tiếp theo #${next}`);
+    this.schedulePicFwdPinUpdate(groupId);
   }
 
   async handlePicFwdOnCommand(kindKey, args, chatId, messageId) {
@@ -6098,6 +6112,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       ].join('\n')
     );
     Utils.log(`🟢 ${kind.label} thêm rule ${rule.id}: ${parsed.sourceGroupId} → ${parsed.destGroupId}`);
+    this.schedulePicFwdPinUpdate(parsed.sourceGroupId);
   }
 
   async handlePicFwdOffCommand(kindKey, args, chatId, messageId) {
@@ -6123,6 +6138,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       delete this.settings[kind.settingsKey][key];
       Utils.saveSettings(this.settings);
       await this.sendReply(chatId, messageId, `✅ Đã xóa toàn bộ ${kind.cmd} của nhóm \`${groupId}\``);
+      this.schedulePicFwdPinUpdate(groupId);
       return;
     }
     let idx = rules.findIndex((r) => r.id === selector);
@@ -6138,6 +6154,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (!rules.length) delete this.settings[kind.settingsKey][key];
     Utils.saveSettings(this.settings);
     await this.sendReply(chatId, messageId, `✅ Đã xóa rule ${kind.cmd} trong nhóm \`${groupId}\``);
+    this.schedulePicFwdPinUpdate(groupId);
   }
 
   async handlePicFwdListCommand(kindKey, args, chatId, messageId) {
@@ -6480,6 +6497,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     Utils.commitPicFwdSeq(rule, seq);
     Utils.saveSettings(this.settings);
     Utils.log(`${kind.emoji} ${kind.label} #${seq}: ${chatId}/${message.id} → ${rule.destGroupId}`);
+    this.notePicFwdPinSend(chatId);
+    this.notePicFwdPinSend(rule.destGroupId);
     if (!linkedOk) await this.reactHeart(chatId, message.id);
 
     const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
@@ -6570,6 +6589,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           Utils.commitPicFwdSeq(rule, seq);
           Utils.saveSettings(this.settings);
           Utils.log(`${kind.emoji} ${kind.label} #${seq} (text→VietQR): ${chatId}/${message.id} → ${rule.destGroupId}`);
+          this.notePicFwdPinSend(chatId);
+          this.notePicFwdPinSend(rule.destGroupId);
           await this.reactHeart(chatId, message.id);
 
           const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
@@ -6623,6 +6644,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     Utils.commitPicFwdSeq(rule, seq);
     Utils.saveSettings(this.settings);
     Utils.log(`${kind.emoji} ${kind.label} #${seq} (text): ${chatId}/${message.id} → ${rule.destGroupId}`);
+    this.notePicFwdPinSend(chatId);
+    this.notePicFwdPinSend(rule.destGroupId);
     await this.reactHeart(chatId, message.id);
 
     const sentTextId = Array.isArray(sentText) ? sentText[0]?.id : sentText?.id;
@@ -7127,6 +7150,195 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       this.picQrDestLastAt.set(dest, now);
       this.schedulePicQrRemind(dest);
     }
+  }
+
+  picFwdPinDelayMs() {
+    const n = Number(process.env.PIC_FWD_PIN_MS);
+    return Number.isFinite(n) && n >= 0 ? n : 5000;
+  }
+
+  picFwdPinTimerKey(sourceGroupId) {
+    const ids = Utils.getAlternateGroupIds(sourceGroupId).map(String);
+    return ids.find((id) => id.startsWith('-100')) || ids[0] || String(sourceGroupId);
+  }
+
+  parsePicFwdPinGroupIds(raw) {
+    const ids = String(raw || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!ids.length) return { error: 'Thiếu id nhóm' };
+    for (const id of ids) {
+      if (!/^-?\d+$/.test(id)) return { error: `Id nhóm không hợp lệ: ${id}` };
+    }
+    return { ids: Array.from(new Set(ids)) };
+  }
+
+  /** /pin | /pin on id,id | /pin off id,id — chỉ ghim đúng các nhóm được ghi. */
+  async handlePicFwdPinCommand(args, chatId, messageId) {
+    const action = String((args && args[0]) || '').toLowerCase();
+    if (!action) {
+      const groups = Array.isArray(this.settings.picFwdPinGroups) ? this.settings.picFwdPinGroups : [];
+      await this.sendReply(
+        chatId,
+        messageId,
+        groups.length
+          ? `📌 Đang ghim: ${groups.join(', ')}\nTắt: /pin off id,id`
+          : '📌 Chưa ghim nhóm nào. Bật: /pin on id,id'
+      );
+      return;
+    }
+    if (action !== 'on' && action !== 'off') {
+      await this.sendReply(chatId, messageId, '❗ Dùng: /pin | /pin on id,id | /pin off id,id');
+      return;
+    }
+    const parsed = this.parsePicFwdPinGroupIds((args || []).slice(1).join(','));
+    if (parsed.error) {
+      await this.sendReply(chatId, messageId, `❌ ${parsed.error}\n/${action === 'on' ? 'pin on' : 'pin off'} id,id`);
+      return;
+    }
+    if (!Array.isArray(this.settings.picFwdPinGroups)) this.settings.picFwdPinGroups = [];
+    const changed = [];
+    for (const id of parsed.ids) {
+      const key = this.picFwdPinTimerKey(id);
+      const idx = this.settings.picFwdPinGroups.findIndex((gid) => Utils.samePicGroup(gid, key));
+      if (action === 'on' && idx === -1) {
+        this.settings.picFwdPinGroups.push(key);
+        changed.push(key);
+      } else if (action === 'off' && idx !== -1) {
+        this.settings.picFwdPinGroups.splice(idx, 1);
+        changed.push(key);
+      }
+      if (action === 'off') this.schedulePicFwdPinUpdate(key);
+    }
+    if (!this.settings.picFwdPinGroups.length) delete this.settings.picFwdPinGroups;
+    Utils.saveSettings(this.settings);
+    await this.sendReply(
+      chatId,
+      messageId,
+      action === 'on'
+        ? `✅ Đã bật ghim: ${parsed.ids.map((id) => this.picFwdPinTimerKey(id)).join(', ')}\nTin ghim sẽ gửi khi có ảnh đầu tiên trong ngày. Ngày sau vẫn giữ tin cũ đến khi có ảnh đầu tiên.`
+        : `✅ Đã tắt ghim: ${parsed.ids.map((id) => this.picFwdPinTimerKey(id)).join(', ')}`
+    );
+    Utils.log(`📌 /pin ${action}: ${changed.join(', ') || '(không đổi)'}`);
+  }
+
+  /** Ảnh đầu tiên trong ngày của nhóm đã /pin on thì mới được gửi tin ghim. */
+  notePicFwdPinSend(sourceGroupId) {
+    if (sourceGroupId == null || sourceGroupId === '') return;
+    if (!Utils.isPicFwdPinGroupEnabled(this.settings, sourceGroupId)) return;
+    if (!this.picFwdPinSentDay) this.picFwdPinSentDay = new Map();
+    this.picFwdPinSentDay.set(this.picFwdPinTimerKey(sourceGroupId), Utils.vnDateKey());
+    this.schedulePicFwdPinUpdate(sourceGroupId);
+  }
+
+  /** Gom cập nhật tin ghim: trong 5 giây chỉ sửa một lần với số mới nhất. */
+  schedulePicFwdPinUpdate(sourceGroupId) {
+    if (sourceGroupId == null || sourceGroupId === '') return;
+    const enabled = Utils.isPicFwdPinGroupEnabled(this.settings, sourceGroupId);
+    const existing = Utils.getPicFwdPinRecord(this.settings, sourceGroupId);
+    if (!enabled && !existing) return;
+    if (!this.picFwdPinTimers) this.picFwdPinTimers = new Map();
+    const key = this.picFwdPinTimerKey(sourceGroupId);
+    if (this.picFwdPinTimers.has(key)) return;
+    const timer = setTimeout(() => {
+      this.picFwdPinTimers.delete(key);
+      this.flushPicFwdPin(key).catch((error) => {
+        Utils.log(`⚠️ Không cập nhật được tin ghim ${key}: ${error.message}`);
+      });
+    }, this.picFwdPinDelayMs());
+    if (typeof timer.unref === 'function') timer.unref();
+    this.picFwdPinTimers.set(key, timer);
+  }
+
+  async flushPicFwdPin(sourceGroupId) {
+    const found = Utils.getPicFwdPinRecord(this.settings, sourceGroupId);
+    if (!Utils.isPicFwdPinGroupEnabled(this.settings, sourceGroupId)) {
+      if (!found) return;
+      try {
+        await this.client.unpinMessage(sourceGroupId, found.record.messageId, { notify: false });
+      } catch (error) {
+        Utils.log(`⚠️ Không bỏ ghim được ${sourceGroupId}/${found.record.messageId}: ${error.message}`);
+      }
+      delete this.settings.picFwdPins[found.key];
+      if (!Object.keys(this.settings.picFwdPins).length) delete this.settings.picFwdPins;
+      Utils.saveSettings(this.settings);
+      Utils.log(`📌 Đã bỏ ghim đếm ảnh nhóm ${sourceGroupId}`);
+      return;
+    }
+    const today = Utils.vnDateKey();
+    const text = Utils.buildPicFwdPinText(this.settings, sourceGroupId);
+    const timerKey = this.picFwdPinTimerKey(sourceGroupId);
+    const sentToday = Boolean(this.picFwdPinSentDay && this.picFwdPinSentDay.get(timerKey) === today);
+    const stale = Boolean(found && found.record.date && found.record.date !== today);
+    const sameDay = Boolean(found && !stale);
+
+    if (sameDay && found.record.text === text) {
+      if (!found.record.date) {
+        found.record.date = today;
+        Utils.saveSettings(this.settings);
+      }
+      return;
+    }
+
+    if (sameDay) {
+      try {
+        await this.client.editMessage(sourceGroupId, {
+          message: found.record.messageId,
+          text,
+        });
+        found.record.text = text;
+        if (!found.record.date) found.record.date = today;
+        Utils.saveSettings(this.settings);
+        return;
+      } catch (error) {
+        if (/MESSAGE_NOT_MODIFIED/i.test(String(error.message))) {
+          found.record.text = text;
+          if (!found.record.date) found.record.date = today;
+          Utils.saveSettings(this.settings);
+          return;
+        }
+        Utils.log(`⚠️ Không sửa được tin ghim ${sourceGroupId}/${found.record.messageId}: ${error.message}`);
+        delete this.settings.picFwdPins[found.key];
+      }
+    }
+
+    const counts = Utils.picFwdPinCounts(this.settings, sourceGroupId);
+    const activeToday = (Number(counts.sent) || 0) + (Number(counts.received) || 0) > 0;
+    if (!sentToday && !activeToday) return;
+
+    let sent = null;
+    try {
+      sent = await this.client.sendMessage(sourceGroupId, { message: text });
+    } catch (error) {
+      Utils.log(`⚠️ Không gửi được tin ghim nhóm ${sourceGroupId}: ${error.message}`);
+      return;
+    }
+    const messageId = Array.isArray(sent) ? sent[0]?.id : sent?.id;
+    if (!messageId) return;
+    if (found && found.record.messageId && found.record.messageId !== messageId) {
+      try {
+        await this.client.unpinMessage(sourceGroupId, found.record.messageId, { notify: false });
+      } catch (error) {
+        Utils.log(`⚠️ Không bỏ ghim tin cũ ${sourceGroupId}/${found.record.messageId}: ${error.message}`);
+      }
+    }
+    try {
+      await this.client.pinMessage(sourceGroupId, messageId, { notify: false });
+    } catch (error) {
+      Utils.log(`⚠️ Không ghim được tin đếm ảnh ${sourceGroupId}/${messageId}: ${error.message}`);
+    }
+    if (!this.settings.picFwdPins) this.settings.picFwdPins = {};
+    if (found && found.key !== String(sourceGroupId)) delete this.settings.picFwdPins[found.key];
+    this.settings.picFwdPins[String(sourceGroupId)] = { messageId, text, date: today };
+    Utils.saveSettings(this.settings);
+    Utils.log(`📌 Tin ghim đếm ảnh ${sourceGroupId}/${messageId}`);
+  }
+
+  refreshPicFwdPinsOnStart() {
+    const groups = new Set(this.settings.picFwdPinGroups || []);
+    for (const gid of Object.keys(this.settings.picFwdPins || {})) groups.add(gid);
+    for (const gid of groups) this.schedulePicFwdPinUpdate(gid);
   }
 
   rateChatId(message) {
@@ -8321,6 +8533,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       this.controlServer = createControlServer(this);
       await this.controlServer.start();
       this.armPicQrReminders();
+      this.refreshPicFwdPinsOnStart();
 
       // Keep alive
       while (this.isRunning) {
