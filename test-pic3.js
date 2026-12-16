@@ -622,6 +622,7 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   for (const timer of obj.picQrRemindTimers.values()) clearTimeout(timer);
 }
 
+Utils.saveSettings = () => true;
 {
   const today = Date.now();
   const yesterday = today - 24 * 3600 * 1000;
