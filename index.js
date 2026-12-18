@@ -6302,7 +6302,48 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
-  async checkPicFwdMessage(kindKey, message) {
+  /**
+   * Album ảnh (đặc biệt từ 9 ảnh trở lên): Telegram thường không báo đủ từng tin mới,
+   * GramJS không tự catch-up → chỉ 1–2 ảnh cuối tới bot. Khi thấy 1 ảnh của album,
+   * tự lấy lại cả album rồi xử lý các ảnh còn sót (khoá processedMessages chống trùng).
+   */
+  schedulePicFwdAlbumSweep(kindKey, chatId, message) {
+    if (!this.picFwdAlbumSweeps) this.picFwdAlbumSweeps = new Set();
+    const sweepKey = `${kindKey}_${chatId}_${String(message.groupedId)}`;
+    if (this.picFwdAlbumSweeps.has(sweepKey)) return;
+    this.picFwdAlbumSweeps.add(sweepKey);
+    const label = this.picKind(kindKey).label;
+    const run = async (attempt) => {
+      const photos = await this.fetchPic2AlbumMessages(chatId, message.groupedId, message.id);
+      const missed = photos.filter(
+        (m) => !this.processedMessages.has(`${kindKey}_${chatId}_${m.id}`)
+      );
+      if (missed.length) {
+        Utils.log(
+          `🧩 ${label} album ${chatId}/${String(message.groupedId)}: ${photos.length} ảnh, bổ sung ${missed.length} ảnh không có event (lần ${attempt})`
+        );
+      }
+      for (const m of missed) {
+        await this.checkPicFwdMessage(kindKey, m, { fromAlbumSweep: true });
+      }
+    };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    (async () => {
+      // Lần 1 sau 1.5s (album đã lưu đủ), lần 2 sau thêm 4.5s phòng ảnh tới trễ.
+      for (const [i, ms] of [1500, 4500].entries()) {
+        await sleep(ms);
+        try {
+          await run(i + 1);
+        } catch (error) {
+          Utils.log(`⚠️ ${label} quét album: ${error.message}`);
+        }
+      }
+    })().finally(() => {
+      setTimeout(() => this.picFwdAlbumSweeps.delete(sweepKey), 10 * 60 * 1000);
+    });
+  }
+
+  async checkPicFwdMessage(kindKey, message, opts = {}) {
     const kind = this.picKind(kindKey);
     try {
       const all = this.settings[kind.settingsKey];
@@ -6330,6 +6371,10 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         (r.allowed || []).some((token) => Utils.isTargetUser(sender, token, me))
       );
       if (!rule) return;
+
+      if (isPhoto && !opts.fromAlbumSweep && Utils.isMediaGroup(message)) {
+        this.schedulePicFwdAlbumSweep(kindKey, chatId, message);
+      }
 
       const key = `${kindKey}_${chatId}_${message.id}`;
       if (this.processedMessages.has(key)) return;
