@@ -5,6 +5,10 @@ const fs = require('fs');
 process.env.PIC_LINKS_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pic-links-test-')), 'pic-links.json');
 const Utils = require('./utils');
 assert.ok(Utils.picLinksFile().startsWith(os.tmpdir()), 'test không được dùng pic-links.json thật');
+// Không bao giờ ghi settings.json thật (đã từng ghi đè cấu hình đang chạy của bot).
+const testConfig = require('./config');
+testConfig.settingsFile = path.join(path.dirname(process.env.PIC_LINKS_FILE), 'settings.json');
+assert.ok(testConfig.settingsFile.startsWith(os.tmpdir()), 'test không được dùng settings.json thật');
 
 const ok = Utils.parsePic3OnArgs(['-1001', '-1002', '123,@abc_def,self', 'ghi', 'chú']);
 assert.deepStrictEqual(ok, {
