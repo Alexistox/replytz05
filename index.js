@@ -7013,17 +7013,60 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return Utils.getAlternateGroupIds(chatId).some((gid) => (this.picFwdOutboundUntil.get(gid) || 0) > now);
   }
 
-  async reactHeart(chatId, messageId, emoticon = '❤') {
+  // Thả react qua hàng đợi: giãn cách giữa các lần gửi, gặp flood wait thì chờ rồi thả lại
+  // thay vì bỏ qua, và không bắt việc chuyển ảnh phải chờ react.
+  reactHeart(chatId, messageId, emoticon = '❤') {
+    if (!this.reactQueue) {
+      this.reactQueue = [];
+      this.reactQueueKeys = new Set();
+      this.reactQueueRunning = false;
+    }
+    const key = `${chatId}_${messageId}_${emoticon}`;
+    if (this.reactQueueKeys.has(key)) return Promise.resolve();
+    if (this.reactQueue.length >= 500) {
+      Utils.log(`⚠️ Hàng đợi react đầy, bỏ react ${emoticon} ${chatId}/${messageId}`);
+      return Promise.resolve();
+    }
+    this.reactQueueKeys.add(key);
+    this.reactQueue.push({ chatId, messageId, emoticon, key, tries: 0 });
+    this.runReactQueue().catch((error) => Utils.log(`⚠️ Hàng đợi react: ${error.message}`));
+    return Promise.resolve();
+  }
+
+  async runReactQueue() {
+    if (this.reactQueueRunning) return;
+    this.reactQueueRunning = true;
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const gapMs = this.reactGapMs === undefined ? 1500 : this.reactGapMs;
     try {
-      await this.client.invoke(
-        new Api.messages.SendReaction({
-          peer: await this.client.getInputEntity(chatId),
-          msgId: messageId,
-          reaction: [new Api.ReactionEmoji({ emoticon })],
-        })
-      );
-    } catch (error) {
-      Utils.log(`⚠️ Không thả react ${emoticon} được ${chatId}/${messageId}: ${error.message}`);
+      while (this.reactQueue.length) {
+        const item = this.reactQueue[0];
+        try {
+          await this.client.invoke(
+            new Api.messages.SendReaction({
+              peer: await this.client.getInputEntity(item.chatId),
+              msgId: item.messageId,
+              reaction: [new Api.ReactionEmoji({ emoticon: item.emoticon })],
+            })
+          );
+        } catch (error) {
+          const waitSec = Number(error.seconds) || 0;
+          if (waitSec > 0 && waitSec <= 900 && item.tries < 5) {
+            item.tries += 1;
+            Utils.log(`⏳ React bị Telegram giới hạn, chờ ${waitSec}s rồi thả tiếp (${this.reactQueue.length} react đang chờ)`);
+            await sleep((waitSec + 1) * 1000);
+            continue;
+          }
+          if (!/MESSAGE_NOT_MODIFIED/.test(error.message || '')) {
+            Utils.log(`⚠️ Không thả react ${item.emoticon} được ${item.chatId}/${item.messageId}: ${error.message}`);
+          }
+        }
+        this.reactQueue.shift();
+        this.reactQueueKeys.delete(item.key);
+        if (gapMs && this.reactQueue.length) await sleep(gapMs);
+      }
+    } finally {
+      this.reactQueueRunning = false;
     }
   }
 

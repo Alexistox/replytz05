@@ -238,6 +238,7 @@ const { PIC_FORWARD_KINDS, T } = new Function(
     picFwdPending: new Map(),
     picLinks: [],
     picFwdOutboundUntil: new Map(),
+    reactGapMs: 0,
     processedMessages: new Map(),
     sendReply: async () => {},
     triggerPic2ForForwardedPhotos: async () => {},
