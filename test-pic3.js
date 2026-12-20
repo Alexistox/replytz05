@@ -753,6 +753,88 @@ Utils.saveSettings = () => true;
   for (const timer of pinBot.picFwdPinTimers.values()) clearTimeout(timer);
 }
 
+{
+  const edits5 = [];
+  const deleted = [];
+  let nextDest = 500;
+  const origDecode = Utils.decodeVietQr;
+  const origBuild = Utils.buildVietQrPng;
+  const origSaveLinks = Utils.savePicLinks;
+  Utils.savePicLinks = () => {};
+  Utils.decodeVietQr = () => ({
+    account: '0123456789',
+    bank: 'MBBANK',
+    bin: '970422',
+    name: 'NGUYEN VAN A',
+    amount: null,
+  });
+  Utils.buildVietQrPng = async (info) => ({
+    ok: true,
+    buffer: Buffer.from(`qr-${info.amount || 0}-${info.account || ''}`),
+    info: {
+      account: info.account,
+      name: info.name || null,
+      bank: info.bank || null,
+      bin: info.bin || null,
+      amount: info.amount || null,
+    },
+  });
+  const bot = Object.assign(new T(), {
+    settings: {},
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async () => ({ id: ++nextDest }),
+      editMessage: async (to, o) => { edits5.push({ to, message: o.message, text: o.text, file: Boolean(o.file) }); },
+      deleteMessages: async (to, ids) => { deleted.push({ to: String(to), ids }); },
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await bot.handlePicFwdCommand('pic5', ['on', '-1001', '-1002', '555'], 'c', 1);
+  const photo = (id, caption) => ({
+    id,
+    message: caption,
+    media: { className: 'MessageMediaPhoto' },
+    chatId: -1001,
+  });
+  await bot.checkPicFwdMessage('pic5', photo(11, '50k'));
+  assert.strictEqual(bot.settings.pic5Settings['-1001'][0].sent[0].destMessageId, 501);
+  const firstDest = 501;
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '80k') });
+  assert.strictEqual(edits5.length, 1, 'sửa caption nhóm A thì sửa tin nhóm B');
+  assert.strictEqual(edits5[0].to, '-1002');
+  assert.strictEqual(edits5[0].message, firstDest);
+  assert.strictEqual(edits5[0].file, true, 'Pic5 sửa lại ảnh VietQR');
+  assert.ok(String(edits5[0].text).includes('80k'), edits5[0].text);
+  assert.ok(String(edits5[0].text).includes('#1'), edits5[0].text);
+  const link = bot.picLinks.find((r) => r.destMessageId === firstDest);
+  if (link) assert.strictEqual(link.info.amount, 80000);
+
+  bot.picFwdPending.clear();
+  await bot.checkPicFwdMessage('pic5', photo(12, ''));
+  const dest2 = bot.settings.pic5Settings['-1001'][0].sent.find((e) => e.sourceMessageId === 12).destMessageId;
+  await bot.handlePicFwdEditedMessage({ message: photo(12, '2tr') });
+  const late = edits5.find((e) => e.message === dest2);
+  assert.ok(late && String(late.text).includes('2tr'), 'hết hạn chờ vẫn sửa được số tiền Pic5');
+
+  await bot.handlePicFwdDeleted('-1001', [11]);
+  assert.deepStrictEqual(deleted[0], { to: '-1002', ids: [firstDest] });
+  assert.ok(!bot.settings.pic5Settings['-1001'][0].sent.some((e) => e.sourceMessageId === 11));
+
+  Utils.decodeVietQr = origDecode;
+  Utils.buildVietQrPng = origBuild;
+  Utils.savePicLinks = origSaveLinks;
+}
+
 console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
