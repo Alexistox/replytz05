@@ -90,13 +90,5 @@ module.exports = {
     mirrorTriggers: {}, // Mirror 1/2/3: { [groupBId]: [userId, ...] } — chỉ user trong list mới mirror về A
     copyAllWatermark: {}, // /copyall & /newcopy: { "sourceId_destId": lastMessageId }
     adminUsers: [], // Danh sách user IDs có quyền admin: [userId1, userId2, ...]
-    rateDesk: {
-      priceEnabled: true,
-      markup: 230,
-      amount: 100000000,
-      row: 5,
-      desks: {},
-      customers: {}
-    }
   }
 }; 
