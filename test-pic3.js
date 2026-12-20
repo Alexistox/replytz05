@@ -911,9 +911,79 @@ Utils.saveSettings = () => true;
     'ảnh bot vừa gửi không bị lấy lại sau khi hết cửa sổ outbound'
   );
 
+  const skipSent = [];
+  const skipHistory = [burstPhoto(80, '73000', now), burstPhoto(81, 'ảnh người khác', now)];
+  const skipBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'skip', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['555'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async (message) => ({ id: message.id === 81 ? 999n : 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        skipSent.push({ to, caption: o.caption });
+        return { id: 990 + skipSent.length };
+      },
+      getMessages: async () => skipHistory,
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await skipBot.checkPicFwdMessage('pic3', skipHistory[0]);
+  await new Promise((r) => setTimeout(r, 1400));
+  assert.deepStrictEqual(skipSent.map((row) => row.caption), ['73000\n#1'], 'ảnh người khác không bị chuyển');
+  assert.ok(!skipBot.picFwdBurstResweeps?.size, 'ảnh bị từ chối không giữ vòng quét chạy mãi');
+
+  const clearedSent = [];
+  const clearedHistory = [burstPhoto(90, '74000', now)];
+  const clearedBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'cleared', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['555'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        clearedSent.push({ to, caption: o.caption });
+        return { id: 995 + clearedSent.length };
+      },
+      getMessages: async () => clearedHistory,
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await clearedBot.checkPicFwdMessage('pic3', clearedHistory[0]);
+  assert.strictEqual(clearedSent.length, 1);
+  delete clearedBot.settings.pic3Settings['-1001'][0].sent;
+  await new Promise((r) => setTimeout(r, 200));
+  assert.strictEqual(clearedSent.length, 1, 'xoá danh sách đã gửi không làm ảnh cũ bị chuyển lại');
+
   const lateDeadline = Date.now() + 3000;
   while (
-    (lateBot.picFwdBurstResweeps?.size || outboundBot.picFwdBurstResweeps?.size) &&
+    (lateBot.picFwdBurstResweeps?.size ||
+      outboundBot.picFwdBurstResweeps?.size ||
+      skipBot.picFwdBurstResweeps?.size ||
+      clearedBot.picFwdBurstResweeps?.size) &&
     Date.now() < lateDeadline
   ) {
     await new Promise((r) => setTimeout(r, 40));
