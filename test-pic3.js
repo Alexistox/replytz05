@@ -917,6 +917,26 @@ Utils.saveSettings = () => true;
     deleted.some((row) => row.to === '-1002' && row.ids.includes(firstDest)),
     'đổi STK mà thiếu ngân hàng thì xoá QR cũ, không để ảnh thanh toán tài khoản trước'
   );
+  await bot.handlePicFwdDeleted('-1002', [firstDest]);
+  const kept = bot.settings.pic5Settings['-1001'][0];
+  assert.ok(
+    kept.sent.some((e) => e.sourceMessageId === 11 && e.seq === 1 && e.destMessageId === firstDest),
+    'bot tự xoá QR thì vẫn giữ #N và liên kết tin gốc'
+  );
+  assert.ok(!(kept.freeSeqs || []).includes(1), 'số #1 chưa được giải phóng khi tin gốc còn');
+  assert.ok(bot.picLinks.some((r) => r.sourceMessageId === 11 && r.destWithdrawn), 'liên kết QR vẫn còn sau khi xoá ảnh cũ');
+  Utils.decodeVietQr = () => ({
+    account: '0987654321',
+    bank: 'MBBANK',
+    bin: '970422',
+    name: 'TRAN THI B',
+    amount: 90000,
+  });
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '90k') });
+  const restored = kept.sent.find((e) => e.sourceMessageId === 11);
+  assert.ok(restored && restored.destMessageId !== firstDest, 'sửa lại đủ ngân hàng thì gửi QR mới, giữ #N');
+  assert.strictEqual(restored.seq, 1);
+  assert.ok(bot.picLinks.some((r) => r.sourceMessageId === 11 && r.destMessageId === restored.destMessageId && !r.destWithdrawn));
   Utils.decodeVietQr = () => ({
     account: '0123456789',
     bank: 'MBBANK',
@@ -953,8 +973,9 @@ Utils.saveSettings = () => true;
   bot.resolvePic2Sender = async () => ({ id: 555n });
 
   const deletedBeforeSourceDelete = deleted.length;
+  const destAfterRestore = bot.settings.pic5Settings['-1001'][0].sent.find((e) => e.sourceMessageId === 11).destMessageId;
   await bot.handlePicFwdDeleted('-1001', [11]);
-  assert.ok(deleted.slice(deletedBeforeSourceDelete).some((row) => row.to === '-1002' && row.ids.includes(firstDest)));
+  assert.ok(deleted.slice(deletedBeforeSourceDelete).some((row) => row.to === '-1002' && row.ids.includes(destAfterRestore)));
   assert.ok(!bot.settings.pic5Settings['-1001'][0].sent.some((e) => e.sourceMessageId === 11));
 
   Utils.decodeVietQr = origDecode;
