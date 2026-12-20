@@ -49,7 +49,7 @@ module.exports = {
   openrouterBaseUrl: process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1',
   visionProvider: String(process.env.VISION_PROVIDER || 'google').toLowerCase(),
 
-  // AI chat (ý 1: auto-reply theo chat, mặc định TẮT — bật bằng /ai on)
+  // AI provider (vision Pic / Control API)
   // AI_PROVIDER=openai|claude|grok
   aiProvider: process.env.AI_PROVIDER || 'openai',
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
@@ -66,13 +66,6 @@ module.exports = {
   controlApiPort: parseInt(process.env.CONTROL_API_PORT || '3847', 10),
   controlApiToken: process.env.CONTROL_API_TOKEN || '',
 
-  // Claude Code pilot (Telegram /cc → claude CLI trên VPS → control-cli)
-  // CLAUDE_CODE_ENABLED=0 để tắt. Cần: npm i -g @anthropic-ai/claude-code && claude auth login
-  claudeCodeEnabled: process.env.CLAUDE_CODE_ENABLED !== '0',
-  claudeCodeBin: process.env.CLAUDE_CODE_BIN || '',
-  claudeCodeTimeoutMs: parseInt(process.env.CLAUDE_CODE_TIMEOUT_MS || '180000', 10),
-  claudeCodeSystemPrompt: process.env.CLAUDE_CODE_SYSTEM_PROMPT || '',
-
   /** User ID Telegram luôn có quyền admin (không thể gỡ bằng /adremove). .env: PERMANENT_ADMIN_USER_IDS */
   permanentAdminUserIds: envList('PERMANENT_ADMIN_USER_IDS'),
 
@@ -84,7 +77,7 @@ module.exports = {
     copyPolicyEnabled: true, // /policy on|off — lọc QC/cờ bạc khi copy và setforward
     calAdminOnly: false, // khi true: chỉ admin mới gửi biểu thức được tính (cần /cal on admin)
     workflow: {}, // { wf1BotPeer, wf2BotPeer, wf3BotPeer, wfBotPeer? (legacy→wf1) }
-    groupSettings: {}, // Mỗi nhóm: { replyEnabled, aiEnabled?, aiPrompt?, claudeCodePilot? }
+    groupSettings: {}, // Mỗi nhóm: { replyEnabled }
     aiProvider: null, // override runtime: openai|claude|grok (null = dùng env)
     aiModel: null,
     pic2Settings: {},
