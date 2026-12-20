@@ -7063,16 +7063,45 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
+  rememberPic5WithdrawnDest(destGroupId, destMessageId) {
+    if (!this.pic5WithdrawnDest) this.pic5WithdrawnDest = new Map();
+    const until = Date.now() + 15 * 60 * 1000;
+    for (const gid of Utils.getAlternateGroupIds(destGroupId)) {
+      this.pic5WithdrawnDest.set(`${gid}:${Number(destMessageId)}`, until);
+    }
+  }
+
+  wasPic5DestWithdrawn(chatId, destGroupId, messageId) {
+    if (!this.pic5WithdrawnDest) return false;
+    const now = Date.now();
+    for (const [key, until] of this.pic5WithdrawnDest) {
+      if (until <= now) this.pic5WithdrawnDest.delete(key);
+    }
+    const id = Number(messageId);
+    const destIds = Utils.getAlternateGroupIds(destGroupId).map(String);
+    if (chatId != null && !destIds.includes(String(chatId))) return false;
+    return destIds.some((gid) => (this.pic5WithdrawnDest.get(`${gid}:${id}`) || 0) > now);
+  }
+
   /** QR nhóm B đã bị bot xoá: giữ #N và đổi sang tin mới khi gửi lại được. */
   retargetPic5Dest(found, record, newId) {
+    const oldId = Number(found.destMessageId);
+    this.rememberPic5WithdrawnDest(found.destGroupId, oldId);
     const sent = (found.rule.sent || []).find(
-      (e) => Number(e.sourceMessageId) === Number(record?.sourceMessageId) || Number(e.destMessageId) === Number(found.destMessageId)
+      (e) => Number(e.sourceMessageId) === Number(record?.sourceMessageId) || Number(e.destMessageId) === oldId
     );
     if (sent) sent.destMessageId = newId;
     if (record) {
       record.destMessageId = newId;
       record.id = `${found.rule.id}_${newId}`;
       record.destWithdrawn = false;
+    }
+    if (this.picFwdPending) {
+      for (const entry of this.picFwdPending.values()) {
+        if (entry.rule && entry.rule.id === found.rule.id && Number(entry.destMessageId) === oldId) {
+          entry.destMessageId = newId;
+        }
+      }
     }
     found.destMessageId = newId;
     Utils.saveSettings(this.settings);
@@ -7259,6 +7288,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
               this.retargetPic5Dest(found, record, newId);
               edited = true;
               seed = { ...seed, ...built.info };
+              try {
+                await this.triggerPic2ForForwardedPhotos(found.destGroupId, [newId]);
+              } catch (error) {
+                Utils.log(`⚠️ Pic5 #${found.seq}: không kích được Pic2 ở ${found.destGroupId}: ${error.message}`);
+              }
               Utils.log(
                 `🏦 Pic5 #${found.seq}: gửi lại QR ở ${found.destGroupId}/${newId} sau khi QR cũ đã bị xoá`
               );
@@ -7287,6 +7321,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             record.destWithdrawn = true;
             Utils.savePicLinks(this.picLinks);
           }
+          this.rememberPic5WithdrawnDest(found.destGroupId, found.destMessageId);
           this.markPicFwdOutbound(found.destGroupId);
           try {
             await this.client.deleteMessages(found.destGroupId, [found.destMessageId], { revoke: true });
@@ -7427,21 +7462,24 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       for (const rules of Object.values(bySource)) {
         for (const rule of Array.isArray(rules) ? rules : []) {
           if (!Array.isArray(rule.sent) || !rule.sent.length) continue;
-          const withdrawnDest = inChat(rule.destGroupId)
-            ? (this.picLinks || []).some(
-                (r) =>
-                  r.ruleId === rule.id &&
-                  r.destWithdrawn &&
-                  ids.has(Number(r.destMessageId))
+          const withdrawnIds = new Set(
+            [...ids].filter((id) => this.wasPic5DestWithdrawn(chatId, rule.destGroupId, id))
+          );
+          const fromDest = inChat(rule.destGroupId)
+            ? Utils.releasePicFwdSeq(
+                rule,
+                (e) => ids.has(Number(e.destMessageId)) && !withdrawnIds.has(Number(e.destMessageId))
               )
-            : false;
-          const fromDest =
-            inChat(rule.destGroupId) && !withdrawnDest
-              ? Utils.releasePicFwdSeq(rule, (e) => ids.has(Number(e.destMessageId)))
-              : null;
+            : null;
           const fromSource = fromDest
             ? null
-            : Utils.releasePicFwdSeq(rule, (e) => inChat(e.sourceGroupId) && ids.has(Number(e.sourceMessageId)));
+            : Utils.releasePicFwdSeq(
+                rule,
+                (e) =>
+                  inChat(e.sourceGroupId) &&
+                  ids.has(Number(e.sourceMessageId)) &&
+                  !withdrawnIds.has(Number(e.sourceMessageId))
+              );
           const entry = fromDest || fromSource;
           if (!entry) continue;
           changed = true;

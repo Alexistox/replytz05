@@ -2242,7 +2242,7 @@ class Utils {
     for (const batch of Utils.groupPicQrBatches(recs, gapMs == null ? Utils.picQrBatchGapMs() : gapMs)) {
       if (!batch.some((r) => Utils.picLinkReturned(r))) continue;
       for (const r of batch) {
-        if (!Utils.picLinkReturned(r) && !r.remindedAt) missing.push(r);
+        if (!r.destWithdrawn && !Utils.picLinkReturned(r) && !r.remindedAt) missing.push(r);
       }
     }
     return missing;
@@ -2256,6 +2256,7 @@ class Utils {
       (r) =>
         r &&
         !r.billedAt &&
+        !r.destWithdrawn &&
         r.info &&
         now - (r.createdAt || 0) < maxAgeMs &&
         aIds.includes(String(r.sourceGroupId)) &&
