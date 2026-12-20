@@ -7071,6 +7071,13 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
+  forgetPic5WithdrawnDest(destGroupId, destMessageId) {
+    if (!this.pic5WithdrawnDest) return;
+    for (const gid of Utils.getAlternateGroupIds(destGroupId)) {
+      this.pic5WithdrawnDest.delete(`${gid}:${Number(destMessageId)}`);
+    }
+  }
+
   wasPic5DestWithdrawn(chatId, destGroupId, messageId) {
     if (!this.pic5WithdrawnDest) return false;
     const now = Date.now();
@@ -7079,7 +7086,12 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
     const id = Number(messageId);
     const destIds = Utils.getAlternateGroupIds(destGroupId).map(String);
-    if (chatId != null && !destIds.includes(String(chatId))) return false;
+    if (chatId == null) {
+      // UpdateDeleteMessages chỉ tới từ nhóm thường. Siêu nhóm báo xoá kèm channel id.
+      if (String(destGroupId).startsWith('-100')) return false;
+    } else if (!destIds.includes(String(chatId))) {
+      return false;
+    }
     return destIds.some((gid) => (this.pic5WithdrawnDest.get(`${gid}:${id}`) || 0) > now);
   }
 
@@ -7330,6 +7342,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
               `🗑️ Pic5 #${found.seq}: đổi STK nhưng thiếu ngân hàng, đã xoá QR cũ ở ${found.destGroupId}/${found.destMessageId}`
             );
           } catch (error) {
+            this.forgetPic5WithdrawnDest(found.destGroupId, found.destMessageId);
             if (record) {
               record.destWithdrawn = false;
               Utils.savePicLinks(this.picLinks);
