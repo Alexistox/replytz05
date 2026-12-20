@@ -1228,7 +1228,9 @@ Utils.saveSettings = () => true;
 
 {
   const prevBurst = process.env.PIC_FWD_BURST_MS;
+  const prevWindow = process.env.PIC_FWD_BURST_WINDOW_SEC;
   process.env.PIC_FWD_BURST_MS = '30';
+  process.env.PIC_FWD_BURST_WINDOW_SEC = '12';
   const sentBurst = [];
   const now = Math.floor(Date.now() / 1000);
   const burstPhoto = (id, caption, date) => ({
@@ -1276,6 +1278,121 @@ Utils.saveSettings = () => true;
     'ảnh sót được gửi theo đúng thứ tự tin gốc'
   );
   assert.ok(!sentBurst.some((row) => String(row.caption).startsWith('cũ')), 'ảnh ngoài cửa sổ thời gian không bị lấy lại');
+  const burstDeadline = Date.now() + 14000;
+  while (burstBot.picFwdBurstResweeps?.size && Date.now() < burstDeadline) {
+    await new Promise((r) => setTimeout(r, 40));
+  }
+
+  const sentAgain = [];
+  burstBot.settings.pic3Settings['-1001'][0].sent = history.slice(0, 8).map((m, i) => ({
+    seq: i + 1,
+    sourceGroupId: '-1001',
+    sourceMessageId: m.id,
+    destMessageId: 800 + i,
+  }));
+  burstBot.settings.pic3Settings['-1001'][0].counter = 8;
+  burstBot.processedMessages = new Map();
+  burstBot.client.sendFile = async (to, o) => {
+    sentAgain.push({ to, caption: o.caption });
+    return { id: 900 + sentAgain.length };
+  };
+  await burstBot.checkPicFwdMessage('pic3', history[8]);
+  assert.strictEqual(sentAgain.length, 1, 'sau khi khởi động lại không gửi lại ảnh đã forward');
+  assert.strictEqual(sentAgain[0].caption, `${history[8].message}\n#9`);
+  const restartDeadline = Date.now() + 14000;
+  while (burstBot.picFwdBurstResweeps?.size && Date.now() < restartDeadline) {
+    await new Promise((r) => setTimeout(r, 40));
+  }
+
+  process.env.PIC_FWD_BURST_WINDOW_SEC = '1';
+  const lateHistory = [];
+  const lateSent = [];
+  const lateBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'late', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['555'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        lateSent.push({ to, caption: o.caption });
+        return { id: 950 + lateSent.length };
+      },
+      getMessages: async () => lateHistory,
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  lateHistory.push(burstPhoto(41, '71000', now));
+  await lateBot.checkPicFwdMessage('pic3', lateHistory[0]);
+  for (let i = 1; i < 9; i++) lateHistory.push(burstPhoto(41 + i, `${71000 + i}`, now));
+  await new Promise((r) => setTimeout(r, 1200));
+  assert.strictEqual(lateSent.length, 9, 'ảnh tới sau lần quét đầu vẫn được lấy đủ');
+  assert.deepStrictEqual(
+    lateSent.map((row) => row.caption),
+    lateHistory.map((m, i) => `${m.message}\n#${i + 1}`)
+  );
+
+  const outboundSent = [];
+  const outboundHistory = [];
+  const outboundBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'out', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['555', '1'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map([['-1001', Date.now() + 10000]]),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async (message) => ({ id: message.out ? 1n : 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        outboundSent.push({ to, caption: o.caption });
+        return { id: 980 + outboundSent.length };
+      },
+      getMessages: async () => outboundHistory,
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  const ownPhoto = { ...burstPhoto(70, 'ảnh bot', now), out: true };
+  outboundHistory.push(ownPhoto);
+  await outboundBot.checkPicFwdMessage('pic3', ownPhoto);
+  outboundBot.picFwdOutboundUntil.set('-1001', 0);
+  outboundHistory.push(burstPhoto(71, '72000', now));
+  await outboundBot.checkPicFwdMessage('pic3', outboundHistory[1]);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepStrictEqual(
+    outboundSent.map((row) => row.caption),
+    ['72000\n#1'],
+    'ảnh bot vừa gửi không bị lấy lại sau khi hết cửa sổ outbound'
+  );
+
+  const lateDeadline = Date.now() + 3000;
+  while (
+    (lateBot.picFwdBurstResweeps?.size || outboundBot.picFwdBurstResweeps?.size) &&
+    Date.now() < lateDeadline
+  ) {
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  if (prevWindow === undefined) delete process.env.PIC_FWD_BURST_WINDOW_SEC;
+  else process.env.PIC_FWD_BURST_WINDOW_SEC = prevWindow;
   if (prevBurst === undefined) delete process.env.PIC_FWD_BURST_MS;
   else process.env.PIC_FWD_BURST_MS = prevBurst;
 }
