@@ -1451,6 +1451,114 @@ Utils.saveSettings = () => true;
   await new Promise((r) => setTimeout(r, 200));
   assert.strictEqual(clearedSent.length, 1, 'xoá danh sách đã gửi không làm ảnh cũ bị chuyển lại');
 
+  const incompleteSent = [];
+  let incompleteTries = 0;
+  const incompletePhoto = burstPhoto(100, '75000', now);
+  const incompleteBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'user', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['@alice'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => {
+      incompleteTries += 1;
+      return incompleteTries === 1 ? { id: 555n } : { id: 555n, username: 'alice', className: 'User' };
+    },
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        incompleteSent.push({ to, caption: o.caption });
+        return { id: 996 + incompleteSent.length };
+      },
+      getMessages: async () => [incompletePhoto],
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await incompleteBot.checkPicFwdMessage('pic3', incompletePhoto);
+  assert.strictEqual(incompleteSent.length, 0, 'sender thiếu username chưa được chuyển theo rule @username');
+  assert.ok(!incompleteBot.processedMessages.has('pic3_-1001_100'), 'chưa nhớ ảnh khi chưa biết username');
+  await incompleteBot.checkPicFwdMessage('pic3', incompletePhoto);
+  assert.deepStrictEqual(incompleteSent.map((row) => row.caption), ['75000\n#1'], 'lần sau có username thì vẫn chuyển');
+
+  const entitySent = [];
+  const entityPhoto = burstPhoto(101, '76000', now);
+  const entityBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'entity', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['@alice'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        entitySent.push({ to, caption: o.caption });
+        return { id: 997 + entitySent.length };
+      },
+      getEntity: async () => ({ id: 555n, username: 'alice', className: 'User' }),
+      getMessages: async () => [entityPhoto],
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await entityBot.checkPicFwdMessage('pic3', entityPhoto);
+  assert.deepStrictEqual(entitySent.map((row) => row.caption), ['76000\n#1'], 'lấy username từ entity thì chuyển được');
+
+  const knownSkipSent = [];
+  let knownSkipTries = 0;
+  const knownSkipPhoto = burstPhoto(102, 'ảnh người khác', now);
+  const knownSkipBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'known', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['@alice'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => {
+      knownSkipTries += 1;
+      return { id: 999n, username: 'bob', className: 'User' };
+    },
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        knownSkipSent.push({ to, caption: o.caption });
+        return { id: 998 + knownSkipSent.length };
+      },
+      getMessages: async () => [knownSkipPhoto],
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await knownSkipBot.checkPicFwdMessage('pic3', knownSkipPhoto);
+  await knownSkipBot.checkPicFwdMessage('pic3', knownSkipPhoto);
+  assert.strictEqual(knownSkipSent.length, 0);
+  assert.ok(knownSkipTries >= 1);
+  assert.ok(knownSkipBot.processedMessages.has('pic3_-1001_102'), 'username đã biết và không khớp thì nhớ đã xử lý');
+
   const lateDeadline = Date.now() + 3000;
   while (
     (lateBot.picFwdBurstResweeps?.size ||

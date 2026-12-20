@@ -6440,6 +6440,35 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     this.processedMessages.set(`${kindKey}_${chatId}_${messageId}`, Date.now());
   }
 
+  picFwdRulesNeedUsername(rules) {
+    return (rules || []).some((rule) =>
+      (rule.allowed || []).some((token) => String(token || '').trim().startsWith('@'))
+    );
+  }
+
+  /** User GramJS có username (kể cả null). Fallback `{ id }` thì chưa biết username. */
+  picFwdSenderUsernameKnown(sender) {
+    if (!sender) return false;
+    if (typeof sender.username === 'string' && sender.username) return true;
+    if (sender.username === null || sender.username === '') return true;
+    if (sender.className === 'User') return true;
+    return Object.prototype.hasOwnProperty.call(sender, 'username');
+  }
+
+  async enrichPicFwdSender(sender, rules) {
+    if (!sender || !this.picFwdRulesNeedUsername(rules) || this.picFwdSenderUsernameKnown(sender)) {
+      return sender;
+    }
+    if (!this.client || typeof this.client.getEntity !== 'function' || sender.id == null) return sender;
+    try {
+      const entity = await this.client.getEntity(sender.id);
+      if (entity) return entity;
+    } catch (_error) {
+      /* giữ sender thiếu username để lần sau thử lại */
+    }
+    return sender;
+  }
+
   picFwdSourceAlreadySent(kindKey, chatId, messageId) {
     const kind = this.picKind(kindKey);
     const rules = Utils.getPicFwdRulesForGroup(this.settings, kind.settingsKey, chatId) || [];
@@ -6656,14 +6685,18 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         return;
       }
 
-      const sender = await this.resolvePic2Sender(message);
+      let sender = await this.resolvePic2Sender(message);
       if (!sender) return;
+      sender = await this.enrichPicFwdSender(sender, rules);
       const me = await this.getMeCached();
       const rule = rules.find((r) =>
         (r.allowed || []).some((token) => Utils.isTargetUser(sender, token, me))
       );
       if (!rule) {
-        this.rememberPicFwdSeen(kindKey, chatId, message.id);
+        // Rule @username mà chỉ có id thì chưa kết luận được: đừng nhớ đã xử lý.
+        if (!this.picFwdRulesNeedUsername(rules) || this.picFwdSenderUsernameKnown(sender)) {
+          this.rememberPicFwdSeen(kindKey, chatId, message.id);
+        }
         return;
       }
 
