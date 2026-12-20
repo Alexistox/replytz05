@@ -6435,6 +6435,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
   }
 
+  rememberPicFwdSeen(kindKey, chatId, messageId) {
+    if (messageId == null) return;
+    this.processedMessages.set(`${kindKey}_${chatId}_${messageId}`, Date.now());
+  }
+
   picFwdSourceAlreadySent(kindKey, chatId, messageId) {
     const kind = this.picKind(kindKey);
     const rules = Utils.getPicFwdRulesForGroup(this.settings, kind.settingsKey, chatId) || [];
@@ -6508,18 +6513,25 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const missed = photos.filter((m) => {
       if (olderOnly && Number(m.id) >= Number(message.id)) return false;
       if (this.processedMessages.has(`${kindKey}_${chatId}_${m.id}`)) return false;
-      return !this.picFwdSourceAlreadySent(kindKey, chatId, m.id);
+      if (this.picFwdSourceAlreadySent(kindKey, chatId, m.id)) {
+        this.rememberPicFwdSeen(kindKey, chatId, m.id);
+        return false;
+      }
+      return true;
     });
     if (missed.length) {
       Utils.log(
         `🧩 ${this.picKind(kindKey).label} ${chatId}/${message.id}: bổ sung ${missed.length} ảnh không có event`
       );
     }
+    let added = 0;
     for (const m of missed) {
+      const key = `${kindKey}_${chatId}_${m.id}`;
       await this.checkPicFwdMessage(kindKey, m, { fromBurstSweep: true });
+      if (this.processedMessages.has(key) && this.picFwdSourceAlreadySent(kindKey, chatId, m.id)) added += 1;
     }
     const newest = photos.reduce((best, m) => (!best || Number(m.id) > Number(best.id) ? m : best), message);
-    return { added: missed.length, newest };
+    return { added, newest };
   }
 
   notePicFwdBurst(kindKey, chatId, message) {
@@ -6583,11 +6595,14 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const run = async (attempt) => {
       await this.withPicFwdBurstLock(`${kindKey}_${chatId}`, async () => {
         const photos = await this.fetchPic2AlbumMessages(chatId, message.groupedId, message.id);
-        const missed = photos.filter(
-          (m) =>
-            !this.processedMessages.has(`${kindKey}_${chatId}_${m.id}`) &&
-            !this.picFwdSourceAlreadySent(kindKey, chatId, m.id)
-        );
+        const missed = photos.filter((m) => {
+          if (this.processedMessages.has(`${kindKey}_${chatId}_${m.id}`)) return false;
+          if (this.picFwdSourceAlreadySent(kindKey, chatId, m.id)) {
+            this.rememberPicFwdSeen(kindKey, chatId, m.id);
+            return false;
+          }
+          return true;
+        });
         if (missed.length) {
           Utils.log(
             `🧩 ${label} album ${chatId}/${String(message.groupedId)}: ${photos.length} ảnh, bổ sung ${missed.length} ảnh không có event (lần ${attempt})`
@@ -6636,7 +6651,10 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         (r) => r && r.enabled
       );
       if (!rules.length) return;
-      if (Utils.shouldSkipPic2DueToCaption(message)) return;
+      if (Utils.shouldSkipPic2DueToCaption(message)) {
+        this.rememberPicFwdSeen(kindKey, chatId, message.id);
+        return;
+      }
 
       const sender = await this.resolvePic2Sender(message);
       if (!sender) return;
@@ -6644,7 +6662,10 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       const rule = rules.find((r) =>
         (r.allowed || []).some((token) => Utils.isTargetUser(sender, token, me))
       );
-      if (!rule) return;
+      if (!rule) {
+        this.rememberPicFwdSeen(kindKey, chatId, message.id);
+        return;
+      }
 
       const run = async () => {
         if (isPhoto && !opts.fromBurstSweep && !opts.fromAlbumSweep) {
