@@ -2103,6 +2103,21 @@ class Utils {
     return Boolean(qr && qr.account && (qr.bank || qr.bin));
   }
 
+  /**
+   * Tên trên payload QR đôi khi chỉ là mã ngân hàng (TCB, VCB), không phải tên chủ TK.
+   * Tên như vậy không được in lên VietQR và không được bỏ qua bước đọc tên từ ảnh.
+   */
+  static isWeakAccountName(name, bank) {
+    const compact = Utils.normalizeVnName(name).replace(/\s+/g, '');
+    if (!compact || compact.length < 3) return true;
+    const mapped = Utils.normalizeVnBank(compact);
+    const banks = new Set(Object.values(Utils.VIETQR_BANKS || {}));
+    if (banks.has(mapped) && (compact === mapped || compact.length <= 5)) return true;
+    const bankName = Utils.normalizeVnBank(bank).replace(/\s+/g, '');
+    if (bankName && (compact === bankName || mapped === bankName)) return true;
+    return false;
+  }
+
   /** Gộp thông tin QR: số tiền ưu tiên caption, STK/ngân hàng ưu tiên mã QR, tên lấy từ AI. Luôn trả object. */
   static mergeQrInfo({ ai, qr, captionAmount }) {
     return {

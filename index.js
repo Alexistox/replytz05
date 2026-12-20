@@ -6223,9 +6223,10 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const qr = preQr || (buffer ? Utils.decodeVietQr(buffer) : null);
     let ai = null;
     let deferNameAi = false;
-    if (Utils.isDecodedVietQrEnough(qr) && String(qr.name || '').trim()) {
+    const qrNameOk = qr && !Utils.isWeakAccountName(qr.name, qr.bank);
+    if (Utils.isDecodedVietQrEnough(qr) && qrNameOk) {
       Utils.log('⚡ Pic5: decode VietQR đủ STK/NH/tên → bỏ extract AI');
-    } else if (Utils.isDecodedVietQrEnough(qr) && !String(qr.name || '').trim()) {
+    } else if (Utils.isDecodedVietQrEnough(qr)) {
       // Gửi QR ngay, lấy tên AI sau rồi edit — tránh chờ ~10s trước khi gửi.
       deferNameAi = true;
       Utils.log('⚡ Pic5: QR đủ STK/NH thiếu tên → gửi trước, AI tên chạy nền');
@@ -6239,7 +6240,24 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         tag: 'Pic5',
       });
     }
-    return { ...Utils.mergeQrInfo({ ai, qr, captionAmount }), deferNameAi };
+    const merged = Utils.mergeQrInfo({ ai, qr, captionAmount });
+    if (Utils.isWeakAccountName(merged.name, merged.bank)) merged.name = null;
+    return { ...merged, deferNameAi };
+  }
+
+  pic5NameFillKey(ruleId, destMessageId) {
+    return `${ruleId}_${destMessageId}`;
+  }
+
+  currentPic5NameFill(key) {
+    return (this.pic5NameFillGen && this.pic5NameFillGen.get(key)) || 0;
+  }
+
+  bumpPic5NameFill(key) {
+    if (!this.pic5NameFillGen) this.pic5NameFillGen = new Map();
+    const gen = this.currentPic5NameFill(key) + 1;
+    this.pic5NameFillGen.set(key, gen);
+    return gen;
   }
 
   /** Sau khi Pic5 đã gửi: AI đọc tên → tạo lại VietQR + edit tin. */
@@ -6253,6 +6271,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     seedInfo,
     originalText,
   }) {
+    const fillKey = this.pic5NameFillKey(rule.id, destMessageId);
+    const fillGen = this.currentPic5NameFill(fillKey);
     try {
       const ai = await Utils.extractTransferInfoOpenAI({
         apiKey: config.openaiApiKey,
@@ -6263,7 +6283,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         tag: 'Pic5',
       });
       const name = ai && String(ai.name || '').trim();
-      if (!name) {
+      if (!name || Utils.isWeakAccountName(name, seedInfo && seedInfo.bank)) {
         Utils.log(`⚡ Pic5 #${seq}: AI không đọc được tên, giữ QR đã gửi`);
         return;
       }
@@ -6273,8 +6293,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         Utils.log(`⚠️ Pic5 #${seq}: có tên nhưng không tạo lại VietQR (${built.reason})`);
         return;
       }
-      if (this.pic5EditedDest && this.pic5EditedDest.has(`${rule.id}_${destMessageId}`)) {
-        Utils.log(`⚡ Pic5 #${seq}: tin gốc đã sửa, bỏ bổ sung tên`);
+      if (this.currentPic5NameFill(fillKey) !== fillGen) {
+        Utils.log(`⚡ Pic5 #${seq}: tin gốc đã sửa, bỏ bổ sung tên cũ`);
         return;
       }
       const caption = this.buildPic5FwdCaption(
@@ -6979,15 +6999,18 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const found = this.findPic5Forwarded(chatId, message.id);
     if (!found) return false;
 
-    if (!this.pic5EditedDest) this.pic5EditedDest = new Set();
-    this.pic5EditedDest.add(`${found.rule.id}_${found.destMessageId}`);
+    const fillKey = this.pic5NameFillKey(found.rule.id, found.destMessageId);
+    this.bumpPic5NameFill(fillKey);
 
     const text = String(message.message || message.text || '');
     const record = (this.picLinks || []).find(
       (r) => r.ruleId === found.rule.id && Number(r.destMessageId) === Number(found.destMessageId)
     );
     let seed = { ...((record && record.info) || {}) };
+    const prev = { ...seed };
     let destIsPhoto = Boolean(seed.account);
+    let refillBuffer = null;
+    let refillMime = 'image/jpeg';
 
     try {
       if (Utils.hasPhoto(message)) {
@@ -7000,20 +7023,40 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         }
         if (Buffer.isBuffer(buffer) && buffer.length) {
           const mime = message?.media?.document?.mimeType || 'image/jpeg';
+          refillBuffer = buffer;
+          refillMime = mime;
           const extracted = await this.extractPic5InfoFromPhoto(buffer, mime, message);
           if (extracted) {
             delete extracted.deferNameAi;
-            seed = { ...seed, ...extracted };
+            const sameAccount =
+              !extracted.account || !prev.account || String(extracted.account) === String(prev.account);
+            const extractedName = Utils.isWeakAccountName(extracted.name, extracted.bank || prev.bank)
+              ? null
+              : extracted.name;
+            const keptName =
+              prev.name && !Utils.isWeakAccountName(prev.name, prev.bank) ? prev.name : null;
+            seed = {
+              ...prev,
+              ...extracted,
+              account: extracted.account || prev.account || null,
+              bank: extracted.bank || prev.bank || null,
+              bin: extracted.bin || prev.bin || null,
+              name: extractedName || (sameAccount ? keptName : null) || null,
+              amount: extracted.amount || (sameAccount ? prev.amount : null) || null,
+            };
           }
         }
       } else {
         const parsed = Utils.parseTransferInfoForVietQr(text);
         if (parsed) {
           destIsPhoto = true;
+          const parsedName = Utils.isWeakAccountName(parsed.accountName, parsed.bankName)
+            ? null
+            : parsed.accountName;
           seed = {
             ...seed,
             account: parsed.accountNumber || seed.account,
-            name: parsed.accountName || seed.name,
+            name: parsedName || seed.name,
             bank: parsed.bankName || seed.bank,
             bin: parsed.bankCode || seed.bin,
             amount: parsed.amount > 0 ? parsed.amount : seed.amount,
@@ -7023,7 +7066,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       }
 
       const captionAmount = Utils.parseVndAmount(text);
+      const sameAccount = !seed.account || !prev.account || String(seed.account) === String(prev.account);
       if (captionAmount) seed.amount = captionAmount;
+      else if (!String(text).trim() && sameAccount && prev.amount) seed.amount = prev.amount;
       else if (Utils.hasPhoto(message) && !seed.amount) seed.amount = null;
       else if (!Utils.hasPhoto(message)) {
         const parsed = Utils.parseTransferInfoForVietQr(text);
@@ -7097,6 +7142,18 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         `🏦 Pic5 #${found.seq}: sửa theo tin gốc ${chatId}/${message.id} → ${found.destGroupId}/${found.destMessageId}` +
           ` tiền=${record?.captionAmount || seed.amount || '-'}`
       );
+      if (refillBuffer && (!seed.name || Utils.isWeakAccountName(seed.name, seed.bank))) {
+        this.fillPic5NameAfterSend({
+          buffer: refillBuffer,
+          mime: refillMime,
+          chatId,
+          rule: found.rule,
+          seq: found.seq,
+          destMessageId: found.destMessageId,
+          seedInfo: { ...seed, name: null },
+          originalText: text,
+        }).catch((error) => Utils.log(`⚠️ Pic5 #${found.seq}: fill tên sau khi sửa lỗi: ${error.message}`));
+      }
       return true;
     } catch (error) {
       Utils.log(`❌ Pic5 #${found.seq}: không sửa được tin ở ${found.destGroupId}: ${error.message}`);

@@ -43,6 +43,11 @@ assert.ok(Utils.parsePic3Ids('1,x y').error);
 assert.strictEqual(Utils.getPicFwdRulesForGroup({ pic4Settings: { '-1001234': [{ id: 'r' }] } }, 'pic4Settings', '-1234').length, 1);
 assert.strictEqual(Utils.getPicFwdRulesForGroup({ pic4Settings: {} }, 'pic4Settings', '-1').length, 0);
 assert.strictEqual(typeof Utils.classifyVnTransferBillOpenAI, 'function');
+assert.strictEqual(Utils.isWeakAccountName('TCB', 'TECHCOMBANK'), true);
+assert.strictEqual(Utils.isWeakAccountName('VCB', 'VIETCOMBANK'), true);
+assert.strictEqual(Utils.isWeakAccountName('', 'VIETCOMBANK'), true);
+assert.strictEqual(Utils.isWeakAccountName('HOANG THI KIM VAN', 'TECHCOMBANK'), false);
+assert.strictEqual(Utils.isWeakAccountName('LUU THI THUONG', 'VIETCOMBANK'), false);
 
 const tbl = Utils.formatTable(
   [{ title: '#', max: 3 }, { title: 'Tên', max: 8 }],
@@ -818,6 +823,43 @@ Utils.saveSettings = () => true;
   assert.ok(String(edits5[0].text).includes('#1'), edits5[0].text);
   const link = bot.picLinks.find((r) => r.destMessageId === firstDest);
   if (link) assert.strictEqual(link.info.amount, 80000);
+
+  const builtNames = [];
+  Utils.buildVietQrPng = async (info) => {
+    builtNames.push(info.name || null);
+    return {
+      ok: true,
+      buffer: Buffer.from(`qr-${info.amount || 0}-${info.name || ''}`),
+      info: {
+        account: info.account,
+        name: info.name || null,
+        bank: info.bank || null,
+        bin: info.bin || null,
+        amount: info.amount || null,
+      },
+    };
+  };
+  Utils.decodeVietQr = () => ({
+    account: '0123456789',
+    bank: 'MBBANK',
+    bin: '970422',
+    name: null,
+    amount: null,
+  });
+  bot.picLinks = [{
+    ruleId: bot.settings.pic5Settings['-1001'][0].id,
+    destMessageId: firstDest,
+    sourceMessageId: 11,
+    sourceGroupId: '-1001',
+    seq: 1,
+    info: { account: '0123456789', name: 'NGUYEN VAN A', bank: 'MBBANK', bin: '970422', amount: 80000 },
+  }];
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '90k') });
+  assert.strictEqual(builtNames.at(-1), 'NGUYEN VAN A', 'sửa tin vẫn giữ tên đã lưu khi QR mới không có tên');
+  assert.strictEqual(bot.picLinks[0].info.amount, 90000);
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '') });
+  assert.strictEqual(bot.picLinks[0].info.name, 'NGUYEN VAN A');
+  assert.strictEqual(bot.picLinks[0].info.amount, 90000, 'caption trống thì giữ số tiền cũ');
 
   bot.picFwdPending.clear();
   await bot.checkPicFwdMessage('pic5', photo(12, ''));
