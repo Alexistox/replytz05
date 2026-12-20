@@ -868,6 +868,12 @@ Utils.saveSettings = () => true;
   const late = edits5.find((e) => e.message === dest2);
   assert.ok(late && String(late.text).includes('2tr'), 'hết hạn chờ vẫn sửa được số tiền Pic5');
 
+  bot.resolvePic2Sender = async () => ({ id: 999n });
+  const editsBeforeDenied = edits5.length;
+  await bot.handlePicFwdEditedMessage({ message: photo(12, '3tr') });
+  assert.strictEqual(edits5.length, editsBeforeDenied, 'người đã bị gỡ khỏi rule thì không sửa được QR nhóm B');
+  bot.resolvePic2Sender = async () => ({ id: 555n });
+
   await bot.handlePicFwdDeleted('-1001', [11]);
   assert.deepStrictEqual(deleted[0], { to: '-1002', ids: [firstDest] });
   assert.ok(!bot.settings.pic5Settings['-1001'][0].sent.some((e) => e.sourceMessageId === 11));

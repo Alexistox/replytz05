@@ -6260,6 +6260,70 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return gen;
   }
 
+  async withPic5DestLock(key, fn) {
+    if (!this.pic5DestLocks) this.pic5DestLocks = new Map();
+    const prev = this.pic5DestLocks.get(key) || Promise.resolve();
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    this.pic5DestLocks.set(
+      key,
+      prev.then(() => gate).catch(() => gate)
+    );
+    await prev.catch(() => {});
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  pic5SourceEditKey(chatId, messageId) {
+    return `${chatId}_${messageId}`;
+  }
+
+  stashPic5SourceEdit(chatId, message) {
+    if (!this.processedMessages || !this.processedMessages.has(`pic5_${chatId}_${message.id}`)) return;
+    if (!this.pic5PendingEdits) this.pic5PendingEdits = new Map();
+    this.pic5PendingEdits.set(this.pic5SourceEditKey(chatId, message.id), message);
+  }
+
+  rememberPic5SourceEdit(chatId, messageId, info, amount) {
+    if (!this.pic5EditedSource) this.pic5EditedSource = new Map();
+    this.pic5EditedSource.set(this.pic5SourceEditKey(chatId, messageId), {
+      amount: amount || null,
+      info: { ...(info || {}) },
+    });
+  }
+
+  applySavedPic5Edit(record) {
+    if (!record) return false;
+    const edited =
+      this.pic5EditedSource &&
+      this.pic5EditedSource.get(this.pic5SourceEditKey(record.sourceGroupId, record.sourceMessageId));
+    if (!edited) return false;
+    if (edited.amount) record.captionAmount = edited.amount;
+    record.info = { ...(record.info || {}), ...(edited.info || {}) };
+    record.pic5SourceEdited = true;
+    return true;
+  }
+
+  async replayPic5SourceEdit(chatId, sourceMessageId) {
+    const key = this.pic5SourceEditKey(chatId, sourceMessageId);
+    const pending = this.pic5PendingEdits && this.pic5PendingEdits.get(key);
+    if (!pending) return;
+    this.pic5PendingEdits.delete(key);
+    await this.syncPic5EditedSource(pending);
+  }
+
+  async pic5EditorAllowed(message, rule) {
+    const sender = await this.resolvePic2Sender(message);
+    if (!sender) return false;
+    const me = await this.getMeCached();
+    return (rule.allowed || []).some((token) => Utils.isTargetUser(sender, token, me));
+  }
+
   /** Sau khi Pic5 đã gửi: AI đọc tên → tạo lại VietQR + edit tin. */
   async fillPic5NameAfterSend({
     buffer,
@@ -6293,30 +6357,34 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         Utils.log(`⚠️ Pic5 #${seq}: có tên nhưng không tạo lại VietQR (${built.reason})`);
         return;
       }
-      if (this.currentPic5NameFill(fillKey) !== fillGen) {
-        Utils.log(`⚡ Pic5 #${seq}: tin gốc đã sửa, bỏ bổ sung tên cũ`);
-        return;
-      }
       const caption = this.buildPic5FwdCaption(
         originalText,
         rule.caption,
         seq,
         nextInfo.remark || this.getPic5QrRemark(chatId)
       );
-      const { CustomFile } = require('telegram/client/uploads');
-      const file = new CustomFile('pic5.png', built.buffer.length, '', built.buffer);
-      this.markPicFwdOutbound(rule.destGroupId);
-      await this.client.editMessage(rule.destGroupId, {
-        message: destMessageId,
-        file,
-        text: caption,
+      const applied = await this.withPic5DestLock(fillKey, async () => {
+        if (this.currentPic5NameFill(fillKey) !== fillGen) return false;
+        const { CustomFile } = require('telegram/client/uploads');
+        const file = new CustomFile('pic5.png', built.buffer.length, '', built.buffer);
+        this.markPicFwdOutbound(rule.destGroupId);
+        await this.client.editMessage(rule.destGroupId, {
+          message: destMessageId,
+          file,
+          text: caption,
+        });
+        const record = this.picLinks.find(
+          (r) => r.ruleId === rule.id && r.destMessageId === destMessageId
+        );
+        if (record) {
+          record.info = { ...(record.info || {}), ...built.info, name };
+          Utils.savePicLinks(this.picLinks);
+        }
+        return true;
       });
-      const record = this.picLinks.find(
-        (r) => r.ruleId === rule.id && r.destMessageId === destMessageId
-      );
-      if (record) {
-        record.info = { ...(record.info || {}), ...built.info, name };
-        Utils.savePicLinks(this.picLinks);
+      if (!applied) {
+        Utils.log(`⚡ Pic5 #${seq}: tin gốc đã sửa, bỏ bổ sung tên cũ`);
+        return;
       }
       Utils.log(`⚡ Pic5 #${seq}: đã bổ sung tên ${name}`);
     } catch (error) {
@@ -6584,6 +6652,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         tag: kind.label,
       }).catch((error) => Utils.log(`⚠️ ${kind.label}: không lưu liên kết QR: ${error.message}`));
     }
+    if (sentId && kindKey === 'pic5') await this.replayPic5SourceEdit(chatId, message.id);
     if (sentId && deferPic5NameAi) {
       this.fillPic5NameAfterSend({
         buffer,
@@ -6597,7 +6666,12 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       }).catch((error) => Utils.log(`⚠️ Pic5 #${seq}: fill tên lỗi: ${error.message}`));
     }
     if (sentId && kind.lateAmount && !Utils.hasAmountInText(message.message || message.text || '') && !(seedInfo && seedInfo.amount)) {
-      await this.registerPicFwdPending(kindKey, message, chatId, rule, sentId, seq);
+      const edited = kindKey === 'pic5' && this.pic5EditedSource
+        ? this.pic5EditedSource.get(this.pic5SourceEditKey(chatId, message.id))
+        : null;
+      if (!(edited && edited.amount)) {
+        await this.registerPicFwdPending(kindKey, message, chatId, rule, sentId, seq);
+      }
     }
     if (sentId) {
       try {
@@ -6677,8 +6751,12 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
               tag: kind.label,
             }).catch((error) => Utils.log(`⚠️ ${kind.label}: không lưu liên kết QR: ${error.message}`));
           }
+          if (sentId && kindKey === 'pic5') await this.replayPic5SourceEdit(chatId, message.id);
           if (sentId && kind.lateAmount && !seedInfo.amount) {
-            await this.registerPicFwdPending(kindKey, message, chatId, rule, sentId, seq);
+            const edited = this.pic5EditedSource && this.pic5EditedSource.get(this.pic5SourceEditKey(chatId, message.id));
+            if (!(edited && edited.amount)) {
+              await this.registerPicFwdPending(kindKey, message, chatId, rule, sentId, seq);
+            }
           }
           if (sentId) {
             try {
@@ -6768,6 +6846,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         bank: seedInfo.bank || null,
         ...(seedInfo.bin ? { bin: seedInfo.bin } : {}),
       };
+      this.applySavedPic5Edit(record);
       record.qrDecoded = true;
       Utils.savePicLinks(this.picLinks);
       Utils.log(
@@ -6790,6 +6869,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     });
     const captionNow = record.captionAmount;
     record.info = Utils.mergeQrInfo({ ai, qr, captionAmount: captionNow });
+    this.applySavedPic5Edit(record);
     record.qrDecoded = !!qr;
     if (qr && qr.amount && captionNow && qr.amount !== captionNow) {
       Utils.log(`⚠️ ${label} #${seq}: số tiền caption ${captionNow} khác mã QR ${qr.amount}, lấy theo caption`);
@@ -6997,10 +7077,17 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (!chatId || !message?.id) return false;
     if (message.out && this.isPicFwdOutbound(chatId)) return false;
     const found = this.findPic5Forwarded(chatId, message.id);
-    if (!found) return false;
+    if (!found) {
+      this.stashPic5SourceEdit(chatId, message);
+      return false;
+    }
+    if (!(await this.pic5EditorAllowed(message, found.rule))) {
+      Utils.log(`⏭️ Pic5 #${found.seq}: bỏ sửa vì người gửi không còn trong danh sách được phép`);
+      return true;
+    }
 
     const fillKey = this.pic5NameFillKey(found.rule.id, found.destMessageId);
-    this.bumpPic5NameFill(fillKey);
+    const editGen = this.bumpPic5NameFill(fillKey);
 
     const text = String(message.message || message.text || '');
     const record = (this.picLinks || []).find(
@@ -7083,59 +7170,72 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       seed.remark = remark;
       const caption = this.buildPic5FwdCaption(text, found.rule.caption, found.seq, remark);
 
-      let edited = false;
-      if (destIsPhoto && seed.account && (seed.bin || seed.bank)) {
-        const built = await Utils.buildVietQrPng(seed);
-        if (built.ok) {
-          const { CustomFile } = require('telegram/client/uploads');
-          const file = new CustomFile('pic5.png', built.buffer.length, '', built.buffer);
+      const applied = await this.withPic5DestLock(fillKey, async () => {
+        if (this.currentPic5NameFill(fillKey) !== editGen) return false;
+        let edited = false;
+        if (destIsPhoto && seed.account && (seed.bin || seed.bank)) {
+          const built = await Utils.buildVietQrPng(seed);
+          if (this.currentPic5NameFill(fillKey) !== editGen) return false;
+          if (built.ok) {
+            const { CustomFile } = require('telegram/client/uploads');
+            const file = new CustomFile('pic5.png', built.buffer.length, '', built.buffer);
+            this.markPicFwdOutbound(found.destGroupId);
+            try {
+              await this.client.editMessage(found.destGroupId, {
+                message: found.destMessageId,
+                file,
+                text: caption,
+              });
+              edited = true;
+              seed = { ...seed, ...built.info };
+            } catch (error) {
+              if (!/MESSAGE_NOT_MODIFIED/i.test(String(error.message))) throw error;
+              edited = true;
+            }
+          } else {
+            Utils.log(
+              `⚠️ Pic5 #${found.seq}: sửa tin không tạo lại VietQR (${built.reason}), chỉ sửa caption`
+            );
+          }
+        }
+        if (!edited) {
           this.markPicFwdOutbound(found.destGroupId);
           try {
             await this.client.editMessage(found.destGroupId, {
               message: found.destMessageId,
-              file,
               text: caption,
             });
-            edited = true;
-            seed = { ...seed, ...built.info };
           } catch (error) {
             if (!/MESSAGE_NOT_MODIFIED/i.test(String(error.message))) throw error;
-            edited = true;
           }
-        } else {
-          Utils.log(
-            `⚠️ Pic5 #${found.seq}: sửa tin không tạo lại VietQR (${built.reason}), chỉ sửa caption`
-          );
         }
-      }
-      if (!edited) {
-        this.markPicFwdOutbound(found.destGroupId);
-        try {
-          await this.client.editMessage(found.destGroupId, {
-            message: found.destMessageId,
-            text: caption,
-          });
-        } catch (error) {
-          if (!/MESSAGE_NOT_MODIFIED/i.test(String(error.message))) throw error;
+
+        if (record) {
+          record.captionAmount = captionAmount || seed.amount || null;
+          record.info = {
+            ...(record.info || {}),
+            amount: record.captionAmount,
+            account: seed.account || record.info?.account || null,
+            name: seed.name || record.info?.name || null,
+            bank: seed.bank || record.info?.bank || null,
+            ...(seed.bin ? { bin: seed.bin } : {}),
+            ...(remark ? { remark } : {}),
+          };
+          record.pic5SourceEdited = true;
+          Utils.savePicLinks(this.picLinks);
         }
+        this.rememberPic5SourceEdit(chatId, message.id, record ? record.info : seed, captionAmount || seed.amount);
+        return true;
+      });
+      if (!applied) {
+        Utils.log(`🏦 Pic5 #${found.seq}: bỏ lần sửa cũ ${chatId}/${message.id}, đã có lần sửa mới hơn`);
+        return true;
       }
 
-      if (record) {
-        record.captionAmount = captionAmount || seed.amount || null;
-        record.info = {
-          ...(record.info || {}),
-          amount: record.captionAmount,
-          account: seed.account || record.info?.account || null,
-          name: seed.name || record.info?.name || null,
-          bank: seed.bank || record.info?.bank || null,
-          ...(seed.bin ? { bin: seed.bin } : {}),
-          ...(remark ? { remark } : {}),
-        };
-        record.pic5SourceEdited = true;
-        Utils.savePicLinks(this.picLinks);
-      }
-
-      const pending = this.findPicFwdPending(chatId, (e) => e.sourceMessageId === message.id);
+      const pending = this.findPicFwdPending(
+        chatId,
+        (e) => e.sourceMessageId === message.id && e.kindKey === 'pic5'
+      );
       if (pending && (captionAmount || seed.amount)) this.picFwdPending.delete(pending.key);
 
       Utils.log(
@@ -7164,7 +7264,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   async handlePicFwdEditedMessage(event) {
     const message = event?.message;
     if (!message) return;
-    if (await this.syncPic5EditedSource(message)) return;
+    await this.syncPic5EditedSource(message);
     if (!this.picFwdPending.size) return;
     const chatId = Utils.getMessageChatId(message);
     if (!chatId) return;
