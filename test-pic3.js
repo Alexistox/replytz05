@@ -48,6 +48,8 @@ assert.strictEqual(Utils.isWeakAccountName('VCB', 'VIETCOMBANK'), true);
 assert.strictEqual(Utils.isWeakAccountName('', 'VIETCOMBANK'), true);
 assert.strictEqual(Utils.isWeakAccountName('HOANG THI KIM VAN', 'TECHCOMBANK'), false);
 assert.strictEqual(Utils.isWeakAccountName('LUU THI THUONG', 'VIETCOMBANK'), false);
+assert.strictEqual(Utils.isWeakAccountName('NGUYEN TCB ANH', 'TECHCOMBANK'), false);
+assert.strictEqual(Utils.isWeakAccountName('TRAN ACB', 'ACB'), false);
 
 const tbl = Utils.formatTable(
   [{ title: '#', max: 3 }, { title: 'Tên', max: 8 }],
@@ -860,6 +862,75 @@ Utils.saveSettings = () => true;
   await bot.handlePicFwdEditedMessage({ message: photo(11, '') });
   assert.strictEqual(bot.picLinks[0].info.name, 'NGUYEN VAN A');
   assert.strictEqual(bot.picLinks[0].info.amount, 90000, 'caption trống thì giữ số tiền cũ');
+  Utils.decodeVietQr = () => ({
+    account: '0123456789',
+    bank: 'MBBANK',
+    bin: '970422',
+    name: null,
+    amount: 120000,
+  });
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '') });
+  assert.strictEqual(bot.picLinks[0].info.amount, 120000, 'caption trống vẫn lấy số tiền trên QR mới');
+  Utils.decodeVietQr = () => ({
+    account: '0123456789',
+    bank: 'MBBANK',
+    bin: '970422',
+    name: null,
+    amount: null,
+  });
+
+  const builtAfterAccountChange = [];
+  Utils.buildVietQrPng = async (info) => {
+    builtAfterAccountChange.push({ name: info.name || null, bank: info.bank || null, bin: info.bin || null, account: info.account });
+    return {
+      ok: true,
+      buffer: Buffer.from(`qr-${info.account || ''}`),
+      info: {
+        account: info.account,
+        name: info.name || null,
+        bank: info.bank || null,
+        bin: info.bin || null,
+        amount: info.amount || null,
+      },
+    };
+  };
+  Utils.decodeVietQr = () => ({
+    account: '0987654321',
+    bank: null,
+    bin: null,
+    name: null,
+    amount: null,
+  });
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '') });
+  assert.strictEqual(bot.picLinks[0].info.account, '0987654321');
+  assert.strictEqual(bot.picLinks[0].info.name, null, 'đổi số tài khoản thì không giữ tên cũ');
+  assert.strictEqual(bot.picLinks[0].info.bank, null, 'đổi số tài khoản thì không giữ ngân hàng cũ');
+  assert.strictEqual(bot.picLinks[0].info.bin, null, 'đổi số tài khoản thì không giữ bin cũ');
+  if (builtAfterAccountChange.length) {
+    assert.strictEqual(builtAfterAccountChange.at(-1).name, null);
+    assert.strictEqual(builtAfterAccountChange.at(-1).bank, null);
+  }
+  Utils.decodeVietQr = () => ({
+    account: '0123456789',
+    bank: 'MBBANK',
+    bin: '970422',
+    name: null,
+    amount: null,
+  });
+  Utils.buildVietQrPng = async (info) => {
+    builtNames.push(info.name || null);
+    return {
+      ok: true,
+      buffer: Buffer.from(`qr-${info.amount || 0}-${info.name || ''}`),
+      info: {
+        account: info.account,
+        name: info.name || null,
+        bank: info.bank || null,
+        bin: info.bin || null,
+        amount: info.amount || null,
+      },
+    };
+  };
 
   bot.picFwdPending.clear();
   await bot.checkPicFwdMessage('pic5', photo(12, ''));

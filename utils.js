@@ -2110,12 +2110,17 @@ class Utils {
   static isWeakAccountName(name, bank) {
     const compact = Utils.normalizeVnName(name).replace(/\s+/g, '');
     if (!compact || compact.length < 3) return true;
-    const mapped = Utils.normalizeVnBank(compact);
     const banks = new Set(Object.values(Utils.VIETQR_BANKS || {}));
-    if (banks.has(mapped) && (compact === mapped || compact.length <= 5)) return true;
-    const bankName = Utils.normalizeVnBank(bank).replace(/\s+/g, '');
-    if (bankName && (compact === bankName || mapped === bankName)) return true;
-    return false;
+    if (banks.has(compact)) return true;
+    // Chỉ nhận đúng mã viết tắt, không loại tên người chỉ vì có chứa TCB/ACB.
+    const aliasBank = {
+      VCB: 'VIETCOMBANK', MBB: 'MBBANK', TCB: 'TECHCOMBANK', CTG: 'VIETINBANK',
+      STB: 'SACOMBANK', VPB: 'VPBANK', TPB: 'TPBANK', AGB: 'AGRIBANK', LPB: 'LPBANK',
+      HDB: 'HDBANK', EIB: 'EXIMBANK', ACB: 'ACB', BIDV: 'BIDV',
+    };
+    if (aliasBank[compact]) return true;
+    const bankCompact = Utils.normalizeVnBank(bank).replace(/\s+/g, '');
+    return Boolean(bankCompact && compact === bankCompact);
   }
 
   /** Gộp thông tin QR: số tiền ưu tiên caption, STK/ngân hàng ưu tiên mã QR, tên lấy từ AI. Luôn trả object. */

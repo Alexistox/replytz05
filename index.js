@@ -6283,8 +6283,26 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return `${chatId}_${messageId}`;
   }
 
-  stashPic5SourceEdit(chatId, message) {
+  bumpPic5SourceEditArrival(chatId, messageId) {
+    if (!this.pic5EditArrival) this.pic5EditArrival = new Map();
+    const key = this.pic5SourceEditKey(chatId, messageId);
+    const seq = (this.pic5EditArrival.get(key) || 0) + 1;
+    this.pic5EditArrival.set(key, seq);
+    return seq;
+  }
+
+  async stashPic5SourceEdit(chatId, message) {
     if (!this.processedMessages || !this.processedMessages.has(`pic5_${chatId}_${message.id}`)) return;
+    const rules = Utils.getPicFwdRulesForGroup(this.settings, 'pic5Settings', chatId).filter((r) => r && r.enabled);
+    let allowed = false;
+    for (const rule of rules) {
+      if (await this.pic5EditorAllowed(message, rule)) {
+        allowed = true;
+        break;
+      }
+    }
+    if (!allowed) return;
+    message._pic5EditSeq = this.bumpPic5SourceEditArrival(chatId, message.id);
     if (!this.pic5PendingEdits) this.pic5PendingEdits = new Map();
     this.pic5PendingEdits.set(this.pic5SourceEditKey(chatId, message.id), message);
   }
@@ -6652,8 +6670,14 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         tag: kind.label,
       }).catch((error) => Utils.log(`⚠️ ${kind.label}: không lưu liên kết QR: ${error.message}`));
     }
+    const pic5FillGenAtSend =
+      sentId && kindKey === 'pic5' ? this.currentPic5NameFill(this.pic5NameFillKey(rule.id, sentId)) : 0;
     if (sentId && kindKey === 'pic5') await this.replayPic5SourceEdit(chatId, message.id);
-    if (sentId && deferPic5NameAi) {
+    if (
+      sentId &&
+      deferPic5NameAi &&
+      this.currentPic5NameFill(this.pic5NameFillKey(rule.id, sentId)) === pic5FillGenAtSend
+    ) {
       this.fillPic5NameAfterSend({
         buffer,
         mime,
@@ -7078,7 +7102,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (message.out && this.isPicFwdOutbound(chatId)) return false;
     const found = this.findPic5Forwarded(chatId, message.id);
     if (!found) {
-      this.stashPic5SourceEdit(chatId, message);
+      await this.stashPic5SourceEdit(chatId, message);
       return false;
     }
     if (!(await this.pic5EditorAllowed(message, found.rule))) {
@@ -7086,6 +7110,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       return true;
     }
 
+    const arrival = message._pic5EditSeq || this.bumpPic5SourceEditArrival(chatId, message.id);
+    message._pic5EditSeq = arrival;
     const fillKey = this.pic5NameFillKey(found.rule.id, found.destMessageId);
     const editGen = this.bumpPic5NameFill(fillKey);
 
@@ -7126,8 +7152,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
               ...prev,
               ...extracted,
               account: extracted.account || prev.account || null,
-              bank: extracted.bank || prev.bank || null,
-              bin: extracted.bin || prev.bin || null,
+              bank: extracted.bank || (sameAccount ? prev.bank : null) || null,
+              bin: extracted.bin || (sameAccount ? prev.bin : null) || null,
               name: extractedName || (sameAccount ? keptName : null) || null,
               amount: extracted.amount || (sameAccount ? prev.amount : null) || null,
             };
@@ -7140,13 +7166,15 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           const parsedName = Utils.isWeakAccountName(parsed.accountName, parsed.bankName)
             ? null
             : parsed.accountName;
+          const sameTextAccount =
+            !parsed.accountNumber || !seed.account || String(parsed.accountNumber) === String(seed.account);
           seed = {
             ...seed,
             account: parsed.accountNumber || seed.account,
-            name: parsedName || seed.name,
-            bank: parsed.bankName || seed.bank,
-            bin: parsed.bankCode || seed.bin,
-            amount: parsed.amount > 0 ? parsed.amount : seed.amount,
+            name: parsedName || (sameTextAccount ? seed.name : null),
+            bank: parsed.bankName || (sameTextAccount ? seed.bank : null),
+            bin: parsed.bankCode || (sameTextAccount ? seed.bin : null),
+            amount: parsed.amount > 0 ? parsed.amount : sameTextAccount ? seed.amount : null,
             remark: String(parsed.remark || '').trim() || seed.remark || '',
           };
         }
@@ -7155,7 +7183,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       const captionAmount = Utils.parseVndAmount(text);
       const sameAccount = !seed.account || !prev.account || String(seed.account) === String(prev.account);
       if (captionAmount) seed.amount = captionAmount;
-      else if (!String(text).trim() && sameAccount && prev.amount) seed.amount = prev.amount;
+      else if (!String(text).trim() && sameAccount && !seed.amount && prev.amount) seed.amount = prev.amount;
       else if (Utils.hasPhoto(message) && !seed.amount) seed.amount = null;
       else if (!Utils.hasPhoto(message)) {
         const parsed = Utils.parseTransferInfoForVietQr(text);
@@ -7172,6 +7200,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
 
       const applied = await this.withPic5DestLock(fillKey, async () => {
         if (this.currentPic5NameFill(fillKey) !== editGen) return false;
+        const latestArrival = (this.pic5EditArrival && this.pic5EditArrival.get(this.pic5SourceEditKey(chatId, message.id))) || 0;
+        if (arrival && latestArrival && arrival < latestArrival) return false;
         let edited = false;
         if (destIsPhoto && seed.account && (seed.bin || seed.bank)) {
           const built = await Utils.buildVietQrPng(seed);
@@ -7211,14 +7241,16 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         }
 
         if (record) {
+          const sameSavedAccount =
+            !seed.account || !record.info?.account || String(seed.account) === String(record.info.account);
           record.captionAmount = captionAmount || seed.amount || null;
           record.info = {
             ...(record.info || {}),
             amount: record.captionAmount,
             account: seed.account || record.info?.account || null,
-            name: seed.name || record.info?.name || null,
-            bank: seed.bank || record.info?.bank || null,
-            ...(seed.bin ? { bin: seed.bin } : {}),
+            name: seed.name || (sameSavedAccount ? record.info?.name : null) || null,
+            bank: seed.bank || (sameSavedAccount ? record.info?.bank : null) || null,
+            bin: seed.bin || (sameSavedAccount ? record.info?.bin : null) || null,
             ...(remark ? { remark } : {}),
           };
           record.pic5SourceEdited = true;
@@ -7270,6 +7302,10 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (!chatId) return;
     const found = this.findPicFwdPending(chatId, (e) => e.sourceMessageId === message.id);
     if (!found) return;
+    const sender = await this.resolvePic2Sender(message);
+    const senderId = sender ? Utils.normalizeUserId(sender.id) : null;
+    if (!senderId || senderId !== found.entry.senderId) return;
+    if (!(await this.pic5EditorAllowed(message, found.entry.rule))) return;
     const text = String(message.message || message.text || '').trim();
     if (!Utils.hasAmountInText(text)) return;
     await this.applyPicFwdLateAmount(found.entry, text);
