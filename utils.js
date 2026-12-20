@@ -2114,16 +2114,16 @@ class Utils {
     const compact = Utils.normalizeVnName(name).replace(/\s+/g, '');
     if (!compact || compact.length < 3) return true;
     const banks = new Set(Object.values(Utils.VIETQR_BANKS || {}));
-    if (banks.has(compact)) return true;
-    // Chỉ nhận đúng mã viết tắt, không loại tên người chỉ vì có chứa TCB/ACB.
-    const aliasBank = {
-      VCB: 'VIETCOMBANK', MBB: 'MBBANK', TCB: 'TECHCOMBANK', CTG: 'VIETINBANK',
-      STB: 'SACOMBANK', VPB: 'VPBANK', TPB: 'TPBANK', AGB: 'AGRIBANK', LPB: 'LPBANK',
-      HDB: 'HDBANK', EIB: 'EXIMBANK', ACB: 'ACB', BIDV: 'BIDV',
-    };
-    if (aliasBank[compact]) return true;
+    // Chỉ nhận đúng tên hoặc mã ngân hàng, không loại tên người chỉ vì có chứa TCB/ACB.
+    const aliases = new Set([
+      'VCB', 'MB', 'MBB', 'QUANDOI', 'TCB', 'CTG', 'CONGTHUONG', 'STB', 'VPB', 'TPB',
+      'AGB', 'LPB', 'LIENVIETPOSTBANK', 'LIENVIET', 'HDB', 'EIB', 'SEA', 'NAB', 'BAB',
+      'VIETCAPITALBANK', 'ACB', 'BIDV',
+    ]);
+    const label = compact.replace(/^(NGANHANG|NH)/, '') || compact;
+    if (banks.has(compact) || banks.has(label) || aliases.has(compact) || aliases.has(label)) return true;
     const bankCompact = Utils.normalizeVnBank(bank).replace(/\s+/g, '');
-    return Boolean(bankCompact && compact === bankCompact);
+    return Boolean(bankCompact && (compact === bankCompact || label === bankCompact));
   }
 
   /** Gộp thông tin QR: số tiền ưu tiên caption, STK/ngân hàng ưu tiên mã QR, tên lấy từ AI. Luôn trả object. */
