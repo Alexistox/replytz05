@@ -6326,27 +6326,39 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     );
   }
 
-  /** User GramJS có username (kể cả null). Fallback `{ id }` thì chưa biết username. */
+  /** Username đã biết. User `min` của GramJS có thể thiếu username dù className là User. */
   picFwdSenderUsernameKnown(sender) {
     if (!sender) return false;
-    if (typeof sender.username === 'string' && sender.username) return true;
+    if (typeof sender.username === 'string' && sender.username.trim()) return true;
+    if (sender.min) return false;
     if (sender.username === null || sender.username === '') return true;
     if (sender.className === 'User') return true;
     return Object.prototype.hasOwnProperty.call(sender, 'username');
   }
 
   async enrichPicFwdSender(sender, rules) {
-    if (!sender || !this.picFwdRulesNeedUsername(rules) || this.picFwdSenderUsernameKnown(sender)) {
-      return sender;
-    }
+    if (!sender || !this.picFwdRulesNeedUsername(rules)) return sender;
+    if (this.picFwdSenderUsernameKnown(sender)) return sender;
     if (!this.client || typeof this.client.getEntity !== 'function' || sender.id == null) return sender;
     try {
       const entity = await this.client.getEntity(sender.id);
-      if (entity) return entity;
+      if (entity && this.picFwdSenderUsernameKnown(entity)) return entity;
+      if (entity && typeof entity.username === 'string' && entity.username.trim()) return entity;
     } catch (_error) {
       /* giữ sender thiếu username để lần sau thử lại */
     }
     return sender;
+  }
+
+  async schedulePicFwdCatchUp(kindKey, chatId, message, opts = {}) {
+    if (!Utils.hasPhoto(message)) return;
+    if (!opts.fromBurstSweep && !opts.fromAlbumSweep) {
+      await this.catchUpPicFwdBurst(kindKey, chatId, message);
+      this.notePicFwdBurst(kindKey, chatId, message);
+    }
+    if (!opts.fromAlbumSweep && !opts.fromBurstSweep && Utils.isMediaGroup(message)) {
+      this.schedulePicFwdAlbumSweep(kindKey, chatId, message);
+    }
   }
 
   picFwdSourceAlreadySent(kindKey, chatId, messageId) {
@@ -6573,21 +6585,25 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         (r.allowed || []).some((token) => Utils.isTargetUser(sender, token, me))
       );
       if (!rule) {
-        // Rule @username mà chỉ có id thì chưa kết luận được: đừng nhớ đã xử lý.
-        if (!this.picFwdRulesNeedUsername(rules) || this.picFwdSenderUsernameKnown(sender)) {
+        // Rule @username mà chưa biết username thì chưa kết luận: đừng nhớ đã xử lý, nhưng vẫn quét lại.
+        const undecided =
+          this.picFwdRulesNeedUsername(rules) && !this.picFwdSenderUsernameKnown(sender);
+        if (!undecided) {
           this.rememberPicFwdSeen(kindKey, chatId, message.id);
+          return;
+        }
+        if (isPhoto && !opts.fromBurstSweep && !opts.fromAlbumSweep) {
+          await this.withPicFwdBurstLock(`${kindKey}_${chatId}`, () =>
+            this.schedulePicFwdCatchUp(kindKey, chatId, message, opts)
+          );
+        } else {
+          await this.schedulePicFwdCatchUp(kindKey, chatId, message, opts);
         }
         return;
       }
 
       const run = async () => {
-        if (isPhoto && !opts.fromBurstSweep && !opts.fromAlbumSweep) {
-          await this.catchUpPicFwdBurst(kindKey, chatId, message);
-          this.notePicFwdBurst(kindKey, chatId, message);
-        }
-        if (isPhoto && !opts.fromAlbumSweep && !opts.fromBurstSweep && Utils.isMediaGroup(message)) {
-          this.schedulePicFwdAlbumSweep(kindKey, chatId, message);
-        }
+        await this.schedulePicFwdCatchUp(kindKey, chatId, message, opts);
 
         const key = `${kindKey}_${chatId}_${message.id}`;
         if (this.processedMessages.has(key)) return;

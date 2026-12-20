@@ -1086,12 +1086,93 @@ Utils.saveSettings = () => true;
   assert.ok(knownSkipTries >= 1);
   assert.ok(knownSkipBot.processedMessages.has('pic3_-1001_102'), 'username đã biết và không khớp thì nhớ đã xử lý');
 
+  const minSent = [];
+  const minPhoto = burstPhoto(103, '77000', now);
+  const minBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'min', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['@alice'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n, className: 'User', min: true }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        minSent.push({ to, caption: o.caption });
+        return { id: 999 + minSent.length };
+      },
+      getEntity: async () => ({ id: 555n, username: 'alice', className: 'User', min: false }),
+      getMessages: async () => [minPhoto],
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await minBot.checkPicFwdMessage('pic3', minPhoto);
+  assert.deepStrictEqual(minSent.map((row) => row.caption), ['77000\n#1'], 'user min thiếu username vẫn lấy được username đầy đủ');
+
+  const retrySent = [];
+  let retryReady = false;
+  const retryHistory = [burstPhoto(110, '78000', now), burstPhoto(111, '78001', now)];
+  const retryBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'retry', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['@alice'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () =>
+      retryReady ? { id: 555n, username: 'alice', className: 'User' } : { id: 555n },
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        retrySent.push({ to, caption: o.caption });
+        return { id: 1100 + retrySent.length };
+      },
+      getMessages: async () => retryHistory,
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await retryBot.checkPicFwdMessage('pic3', retryHistory[1]);
+  assert.strictEqual(retrySent.length, 0, 'chưa biết username thì chưa chuyển');
+  assert.ok(retryBot.picFwdBurstResweeps?.size, 'username chưa biết vẫn mở vòng quét lại');
+  retryReady = true;
+  const retryDeadline = Date.now() + 2000;
+  while (retrySent.length < 2 && Date.now() < retryDeadline) {
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  assert.deepStrictEqual(
+    retrySent.map((row) => row.caption),
+    ['78000\n#1', '78001\n#2'],
+    'vòng quét lấy lại ảnh khi username hiện ra sau'
+  );
+
   const lateDeadline = Date.now() + 3000;
   while (
     (lateBot.picFwdBurstResweeps?.size ||
       outboundBot.picFwdBurstResweeps?.size ||
       skipBot.picFwdBurstResweeps?.size ||
-      clearedBot.picFwdBurstResweeps?.size) &&
+      clearedBot.picFwdBurstResweeps?.size ||
+      incompleteBot.picFwdBurstResweeps?.size ||
+      entityBot.picFwdBurstResweeps?.size ||
+      knownSkipBot.picFwdBurstResweeps?.size ||
+      minBot.picFwdBurstResweeps?.size ||
+      retryBot.picFwdBurstResweeps?.size) &&
     Date.now() < lateDeadline
   ) {
     await new Promise((r) => setTimeout(r, 40));
