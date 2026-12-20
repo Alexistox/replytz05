@@ -50,6 +50,9 @@ assert.strictEqual(Utils.isWeakAccountName('HOANG THI KIM VAN', 'TECHCOMBANK'), 
 assert.strictEqual(Utils.isWeakAccountName('LUU THI THUONG', 'VIETCOMBANK'), false);
 assert.strictEqual(Utils.isWeakAccountName('NGUYEN TCB ANH', 'TECHCOMBANK'), false);
 assert.strictEqual(Utils.isWeakAccountName('TRAN ACB', 'ACB'), false);
+assert.strictEqual(Utils.isWeakAccountName('SEA', 'SEABANK'), true);
+assert.strictEqual(Utils.isWeakAccountName('NH TCB', 'TECHCOMBANK'), true);
+assert.strictEqual(Utils.isWeakAccountName('NAB', 'NAMABANK'), true);
 
 const tbl = Utils.formatTable(
   [{ title: '#', max: 3 }, { title: 'Tên', max: 8 }],
@@ -910,6 +913,10 @@ Utils.saveSettings = () => true;
     assert.strictEqual(builtAfterAccountChange.at(-1).name, null);
     assert.strictEqual(builtAfterAccountChange.at(-1).bank, null);
   }
+  assert.ok(
+    deleted.some((row) => row.to === '-1002' && row.ids.includes(firstDest)),
+    'đổi STK mà thiếu ngân hàng thì xoá QR cũ, không để ảnh thanh toán tài khoản trước'
+  );
   Utils.decodeVietQr = () => ({
     account: '0123456789',
     bank: 'MBBANK',
@@ -945,8 +952,9 @@ Utils.saveSettings = () => true;
   assert.strictEqual(edits5.length, editsBeforeDenied, 'người đã bị gỡ khỏi rule thì không sửa được QR nhóm B');
   bot.resolvePic2Sender = async () => ({ id: 555n });
 
+  const deletedBeforeSourceDelete = deleted.length;
   await bot.handlePicFwdDeleted('-1001', [11]);
-  assert.deepStrictEqual(deleted[0], { to: '-1002', ids: [firstDest] });
+  assert.ok(deleted.slice(deletedBeforeSourceDelete).some((row) => row.to === '-1002' && row.ids.includes(firstDest)));
   assert.ok(!bot.settings.pic5Settings['-1001'][0].sent.some((e) => e.sourceMessageId === 11));
 
   Utils.decodeVietQr = origDecode;

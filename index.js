@@ -6283,6 +6283,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return `${chatId}_${messageId}`;
   }
 
+  isStalePic5SourceEdit(chatId, messageId, arrival) {
+    const latest = (this.pic5EditArrival && this.pic5EditArrival.get(this.pic5SourceEditKey(chatId, messageId))) || 0;
+    return Boolean(arrival && latest && arrival < latest);
+  }
+
   bumpPic5SourceEditArrival(chatId, messageId) {
     if (!this.pic5EditArrival) this.pic5EditArrival = new Map();
     const key = this.pic5SourceEditKey(chatId, messageId);
@@ -7105,13 +7110,25 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       await this.stashPic5SourceEdit(chatId, message);
       return false;
     }
+    if (this.isStalePic5SourceEdit(chatId, message.id, message._pic5EditSeq)) {
+      Utils.log(`🏦 Pic5 #${found.seq}: bỏ lần sửa cũ ${chatId}/${message.id}, đã có lần sửa mới hơn`);
+      return true;
+    }
     if (!(await this.pic5EditorAllowed(message, found.rule))) {
       Utils.log(`⏭️ Pic5 #${found.seq}: bỏ sửa vì người gửi không còn trong danh sách được phép`);
+      return true;
+    }
+    if (this.isStalePic5SourceEdit(chatId, message.id, message._pic5EditSeq)) {
+      Utils.log(`🏦 Pic5 #${found.seq}: bỏ lần sửa cũ ${chatId}/${message.id}, đã có lần sửa mới hơn`);
       return true;
     }
 
     const arrival = message._pic5EditSeq || this.bumpPic5SourceEditArrival(chatId, message.id);
     message._pic5EditSeq = arrival;
+    if (this.isStalePic5SourceEdit(chatId, message.id, arrival)) {
+      Utils.log(`🏦 Pic5 #${found.seq}: bỏ lần sửa cũ ${chatId}/${message.id}, đã có lần sửa mới hơn`);
+      return true;
+    }
     const fillKey = this.pic5NameFillKey(found.rule.id, found.destMessageId);
     const editGen = this.bumpPic5NameFill(fillKey);
 
@@ -7203,6 +7220,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         const latestArrival = (this.pic5EditArrival && this.pic5EditArrival.get(this.pic5SourceEditKey(chatId, message.id))) || 0;
         if (arrival && latestArrival && arrival < latestArrival) return false;
         let edited = false;
+        const accountChanged = Boolean(
+          prev.account && seed.account && String(seed.account) !== String(prev.account)
+        );
         if (destIsPhoto && seed.account && (seed.bin || seed.bank)) {
           const built = await Utils.buildVietQrPng(seed);
           if (this.currentPic5NameFill(fillKey) !== editGen) return false;
@@ -7226,6 +7246,21 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             Utils.log(
               `⚠️ Pic5 #${found.seq}: sửa tin không tạo lại VietQR (${built.reason}), chỉ sửa caption`
             );
+          }
+        }
+        if (!edited && accountChanged && destIsPhoto) {
+          this.markPicFwdOutbound(found.destGroupId);
+          try {
+            await this.client.deleteMessages(found.destGroupId, [found.destMessageId], { revoke: true });
+            edited = true;
+            Utils.log(
+              `🗑️ Pic5 #${found.seq}: đổi STK nhưng thiếu ngân hàng, đã xoá QR cũ ở ${found.destGroupId}/${found.destMessageId}`
+            );
+          } catch (error) {
+            Utils.log(
+              `⚠️ Pic5 #${found.seq}: đổi STK nhưng không xoá được QR cũ ${found.destGroupId}/${found.destMessageId}: ${error.message}`
+            );
+            return false;
           }
         }
         if (!edited) {
@@ -7302,10 +7337,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (!chatId) return;
     const found = this.findPicFwdPending(chatId, (e) => e.sourceMessageId === message.id);
     if (!found) return;
-    const sender = await this.resolvePic2Sender(message);
-    const senderId = sender ? Utils.normalizeUserId(sender.id) : null;
-    if (!senderId || senderId !== found.entry.senderId) return;
-    if (!(await this.pic5EditorAllowed(message, found.entry.rule))) return;
+    if (found.entry.kindKey === 'pic5' && !(await this.pic5EditorAllowed(message, found.entry.rule))) return;
     const text = String(message.message || message.text || '').trim();
     if (!Utils.hasAmountInText(text)) return;
     await this.applyPicFwdLateAmount(found.entry, text);
