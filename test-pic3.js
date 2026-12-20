@@ -1161,6 +1161,70 @@ Utils.saveSettings = () => true;
   Utils.savePicLinks = origSaveLinks;
 }
 
+{
+  const origDecode = Utils.decodeVietQr;
+  const origBuild = Utils.buildVietQrPng;
+  const origSaveLinks = Utils.savePicLinks;
+  Utils.savePicLinks = () => {};
+  Utils.decodeVietQr = () => ({ account: '0123456789', bank: 'MBBANK', bin: '970422', name: 'NGUYEN VAN A', amount: 50000 });
+  Utils.buildVietQrPng = async (info) => ({
+    ok: true,
+    buffer: Buffer.from('qr'),
+    info: { account: info.account, name: info.name || null, bank: info.bank || null, bin: info.bin || null, amount: info.amount || null },
+  });
+  let failDelete = true;
+  let nextDest = 500;
+  const bot = Object.assign(new T(), {
+    settings: {},
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async () => ({ id: ++nextDest }),
+      editMessage: async () => {},
+      deleteMessages: async () => { if (failDelete) throw new Error('delete failed'); },
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await bot.handlePicFwdCommand('pic5', ['on', '-1001', '-1002', '555'], 'c', 1);
+  const photo = (id, caption) => ({ id, message: caption, media: { className: 'MessageMediaPhoto' }, chatId: -1001 });
+  await bot.checkPicFwdMessage('pic5', photo(11, '50k'));
+  const destId = bot.settings.pic5Settings['-1001'][0].sent[0].destMessageId;
+  Utils.decodeVietQr = () => ({ account: '0987654321', bank: null, bin: null, name: null, amount: null });
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '') });
+  assert.ok(bot.settings.pic5Settings['-1001'][0].sent.some((e) => e.sourceMessageId === 11), 'xoá QR thất bại thì vẫn giữ liên kết');
+  failDelete = false;
+  await bot.handlePicFwdDeleted('-1002', [destId]);
+  assert.ok(!bot.settings.pic5Settings['-1001'][0].sent.some((e) => e.sourceMessageId === 11), 'xoá QR thật sau lần xoá lỗi thì nhả số');
+
+  nextDest = 700;
+  failDelete = false;
+  await bot.handlePicFwdCommand('pic5', ['on', '-521', '-100550', '555'], 'c', 2);
+  const basicPhoto = (id, caption) => ({ id, message: caption, media: { className: 'MessageMediaPhoto' }, chatId: -521 });
+  Utils.decodeVietQr = () => ({ account: '0123456789', bank: 'MBBANK', bin: '970422', name: 'NGUYEN VAN A', amount: 50000 });
+  await bot.checkPicFwdMessage('pic5', basicPhoto(11, '50k'));
+  const superDest = bot.settings.pic5Settings['-521'][0].sent.find((e) => e.sourceMessageId === 11).destMessageId;
+  await bot.checkPicFwdMessage('pic5', basicPhoto(superDest, '60k'));
+  Utils.decodeVietQr = () => ({ account: '0987654321', bank: null, bin: null, name: null, amount: null });
+  await bot.handlePicFwdEditedMessage({ message: basicPhoto(11, '') });
+  await bot.handlePicFwdDeleted(null, [superDest]);
+  assert.ok(
+    !bot.settings.pic5Settings['-521'][0].sent.some((e) => e.sourceMessageId === superDest),
+    'xoá tin gốc nhóm thường không bị bỏ qua chỉ vì siêu nhóm vừa xoá QR trùng id'
+  );
+  Utils.decodeVietQr = origDecode;
+  Utils.buildVietQrPng = origBuild;
+  Utils.savePicLinks = origSaveLinks;
+}
+
 console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
