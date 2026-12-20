@@ -6360,6 +6360,10 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   }) {
     const fillKey = this.pic5NameFillKey(rule.id, destMessageId);
     const fillGen = this.currentPic5NameFill(fillKey);
+    const withdrawn = (this.picLinks || []).find(
+      (r) => r.ruleId === rule.id && Number(r.destMessageId) === Number(destMessageId) && r.destWithdrawn
+    );
+    if (withdrawn) return;
     try {
       const ai = await Utils.extractTransferInfoOpenAI({
         apiKey: config.openaiApiKey,
@@ -6399,6 +6403,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         const record = this.picLinks.find(
           (r) => r.ruleId === rule.id && r.destMessageId === destMessageId
         );
+        if (record && record.destWithdrawn) return false;
         if (record) {
           record.info = { ...(record.info || {}), ...built.info, name };
           Utils.savePicLinks(this.picLinks);
@@ -7058,6 +7063,22 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
+  /** QR nhóm B đã bị bot xoá: giữ #N và đổi sang tin mới khi gửi lại được. */
+  retargetPic5Dest(found, record, newId) {
+    const sent = (found.rule.sent || []).find(
+      (e) => Number(e.sourceMessageId) === Number(record?.sourceMessageId) || Number(e.destMessageId) === Number(found.destMessageId)
+    );
+    if (sent) sent.destMessageId = newId;
+    if (record) {
+      record.destMessageId = newId;
+      record.id = `${found.rule.id}_${newId}`;
+      record.destWithdrawn = false;
+    }
+    found.destMessageId = newId;
+    Utils.saveSettings(this.settings);
+    Utils.savePicLinks(this.picLinks);
+  }
+
   findPic5Forwarded(chatId, sourceMessageId) {
     const rules = Utils.getPicFwdRulesForGroup(this.settings, 'pic5Settings', chatId).filter(
       (r) => r && r.enabled
@@ -7223,6 +7244,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         const accountChanged = Boolean(
           prev.account && seed.account && String(seed.account) !== String(prev.account)
         );
+        const destWithdrawn = Boolean(record && record.destWithdrawn);
         if (destIsPhoto && seed.account && (seed.bin || seed.bank)) {
           const built = await Utils.buildVietQrPng(seed);
           if (this.currentPic5NameFill(fillKey) !== editGen) return false;
@@ -7230,17 +7252,29 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             const { CustomFile } = require('telegram/client/uploads');
             const file = new CustomFile('pic5.png', built.buffer.length, '', built.buffer);
             this.markPicFwdOutbound(found.destGroupId);
-            try {
-              await this.client.editMessage(found.destGroupId, {
-                message: found.destMessageId,
-                file,
-                text: caption,
-              });
+            if (destWithdrawn) {
+              const sentMessage = await this.client.sendFile(found.destGroupId, { file, caption });
+              const newId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
+              if (!newId) return false;
+              this.retargetPic5Dest(found, record, newId);
               edited = true;
               seed = { ...seed, ...built.info };
-            } catch (error) {
-              if (!/MESSAGE_NOT_MODIFIED/i.test(String(error.message))) throw error;
-              edited = true;
+              Utils.log(
+                `🏦 Pic5 #${found.seq}: gửi lại QR ở ${found.destGroupId}/${newId} sau khi QR cũ đã bị xoá`
+              );
+            } else {
+              try {
+                await this.client.editMessage(found.destGroupId, {
+                  message: found.destMessageId,
+                  file,
+                  text: caption,
+                });
+                edited = true;
+                seed = { ...seed, ...built.info };
+              } catch (error) {
+                if (!/MESSAGE_NOT_MODIFIED/i.test(String(error.message))) throw error;
+                edited = true;
+              }
             }
           } else {
             Utils.log(
@@ -7248,7 +7282,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             );
           }
         }
-        if (!edited && accountChanged && destIsPhoto) {
+        if (!edited && accountChanged && destIsPhoto && !destWithdrawn) {
+          if (record) {
+            record.destWithdrawn = true;
+            Utils.savePicLinks(this.picLinks);
+          }
           this.markPicFwdOutbound(found.destGroupId);
           try {
             await this.client.deleteMessages(found.destGroupId, [found.destMessageId], { revoke: true });
@@ -7257,11 +7295,18 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
               `🗑️ Pic5 #${found.seq}: đổi STK nhưng thiếu ngân hàng, đã xoá QR cũ ở ${found.destGroupId}/${found.destMessageId}`
             );
           } catch (error) {
+            if (record) {
+              record.destWithdrawn = false;
+              Utils.savePicLinks(this.picLinks);
+            }
             Utils.log(
               `⚠️ Pic5 #${found.seq}: đổi STK nhưng không xoá được QR cũ ${found.destGroupId}/${found.destMessageId}: ${error.message}`
             );
             return false;
           }
+        }
+        if (!edited && destWithdrawn) {
+          edited = true;
         }
         if (!edited) {
           this.markPicFwdOutbound(found.destGroupId);
@@ -7309,7 +7354,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         `🏦 Pic5 #${found.seq}: sửa theo tin gốc ${chatId}/${message.id} → ${found.destGroupId}/${found.destMessageId}` +
           ` tiền=${record?.captionAmount || seed.amount || '-'}`
       );
-      if (refillBuffer && (!seed.name || Utils.isWeakAccountName(seed.name, seed.bank))) {
+      if (
+        refillBuffer &&
+        (!seed.name || Utils.isWeakAccountName(seed.name, seed.bank)) &&
+        !(record && record.destWithdrawn)
+      ) {
         this.fillPic5NameAfterSend({
           buffer: refillBuffer,
           mime: refillMime,
@@ -7378,9 +7427,18 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       for (const rules of Object.values(bySource)) {
         for (const rule of Array.isArray(rules) ? rules : []) {
           if (!Array.isArray(rule.sent) || !rule.sent.length) continue;
-          const fromDest = inChat(rule.destGroupId)
-            ? Utils.releasePicFwdSeq(rule, (e) => ids.has(Number(e.destMessageId)))
-            : null;
+          const withdrawnDest = inChat(rule.destGroupId)
+            ? (this.picLinks || []).some(
+                (r) =>
+                  r.ruleId === rule.id &&
+                  r.destWithdrawn &&
+                  ids.has(Number(r.destMessageId))
+              )
+            : false;
+          const fromDest =
+            inChat(rule.destGroupId) && !withdrawnDest
+              ? Utils.releasePicFwdSeq(rule, (e) => ids.has(Number(e.destMessageId)))
+              : null;
           const fromSource = fromDest
             ? null
             : Utils.releasePicFwdSeq(rule, (e) => inChat(e.sourceGroupId) && ids.has(Number(e.sourceMessageId)));
