@@ -753,6 +753,60 @@ Utils.saveSettings = () => true;
   for (const timer of pinBot.picFwdPinTimers.values()) clearTimeout(timer);
 }
 
+{
+  const prevBurst = process.env.PIC_FWD_BURST_MS;
+  process.env.PIC_FWD_BURST_MS = '30';
+  const sentBurst = [];
+  const now = Math.floor(Date.now() / 1000);
+  const burstPhoto = (id, caption, date) => ({
+    id,
+    date,
+    message: caption,
+    media: { className: 'MessageMediaPhoto' },
+    chatId: -1001,
+  });
+  const history = [];
+  for (let i = 0; i < 9; i++) history.push(burstPhoto(41 + i, `${70000 + i}`, now - 8 + i));
+  history.push(burstPhoto(10, 'cũ', now - 120));
+  const burstBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'burst', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['555'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        sentBurst.push({ to, caption: o.caption });
+        return { id: 800 + sentBurst.length };
+      },
+      getMessages: async () => history,
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  PIC_FORWARD_KINDS.pic3.classify = async () => true;
+  await burstBot.checkPicFwdMessage('pic3', history[8]);
+  assert.strictEqual(sentBurst.length, 9, 'chỉ nhận tin cuối thì vẫn lấy đủ 9 ảnh forward');
+  assert.deepStrictEqual(
+    sentBurst.map((row) => row.caption),
+    history.slice(0, 9).map((m, i) => `${m.message}\n#${i + 1}`),
+    'ảnh sót được gửi theo đúng thứ tự tin gốc'
+  );
+  assert.ok(!sentBurst.some((row) => String(row.caption).startsWith('cũ')), 'ảnh ngoài cửa sổ thời gian không bị lấy lại');
+  if (prevBurst === undefined) delete process.env.PIC_FWD_BURST_MS;
+  else process.env.PIC_FWD_BURST_MS = prevBurst;
+}
+
 console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

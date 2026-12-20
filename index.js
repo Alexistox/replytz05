@@ -6302,6 +6302,95 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
+  picFwdBurstWindowSec() {
+    return 45;
+  }
+
+  async withPicFwdBurstLock(key, fn) {
+    if (!this.picFwdBurstLocks) this.picFwdBurstLocks = new Map();
+    const prev = this.picFwdBurstLocks.get(key) || Promise.resolve();
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const held = prev.then(() => gate);
+    this.picFwdBurstLocks.set(key, held);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.picFwdBurstLocks.get(key) === held) this.picFwdBurstLocks.delete(key);
+    }
+  }
+
+  /** Ảnh gần tin vừa nhận. Forward liên tiếp thường chỉ báo tin cuối, lịch sử vẫn còn đủ. */
+  async fetchPicFwdBurstPhotos(chatId, message) {
+    if (!this.client || typeof this.client.getMessages !== 'function' || !message?.id) return [];
+    const byId = new Map();
+    const take = (msgs) => {
+      for (const m of msgs || []) {
+        if (m && m.id != null && Utils.hasPhoto(m)) byId.set(m.id, m);
+      }
+    };
+    try {
+      take(
+        await this.client.getMessages(chatId, {
+          limit: 40,
+          offsetId: Number(message.id) + 1,
+          addOffset: -20,
+        })
+      );
+    } catch (error) {
+      Utils.log(`⚠️ Pic forward lấy ảnh gần đây: ${error.message}`);
+    }
+    if (!byId.has(message.id)) {
+      try {
+        take(await this.client.getMessages(chatId, { limit: 40 }));
+      } catch (error) {
+        Utils.log(`⚠️ Pic forward lấy ảnh mới nhất: ${error.message}`);
+      }
+    }
+    const anchor = Number(message.date) || 0;
+    const windowSec = this.picFwdBurstWindowSec();
+    return Array.from(byId.values())
+      .filter((m) => {
+        if (!anchor || m.date == null) return Math.abs(Number(m.id) - Number(message.id)) <= 20;
+        return Math.abs(Number(m.date) - anchor) <= windowSec;
+      })
+      .sort((a, b) => a.id - b.id);
+  }
+
+  async catchUpPicFwdBurst(kindKey, chatId, message, { olderOnly = true } = {}) {
+    const photos = await this.fetchPicFwdBurstPhotos(chatId, message);
+    const missed = photos.filter((m) => {
+      if (olderOnly && Number(m.id) >= Number(message.id)) return false;
+      return !this.processedMessages.has(`${kindKey}_${chatId}_${m.id}`);
+    });
+    if (missed.length) {
+      Utils.log(
+        `🧩 ${this.picKind(kindKey).label} ${chatId}/${message.id}: bổ sung ${missed.length} ảnh không có event`
+      );
+    }
+    for (const m of missed) {
+      await this.checkPicFwdMessage(kindKey, m, { fromBurstSweep: true });
+    }
+    return missed.length;
+  }
+
+  schedulePicFwdBurstResweep(kindKey, chatId, message) {
+    if (!this.picFwdBurstResweeps) this.picFwdBurstResweeps = new Set();
+    const key = `${kindKey}_${chatId}`;
+    if (this.picFwdBurstResweeps.has(key)) return;
+    this.picFwdBurstResweeps.add(key);
+    const wait = Number(process.env.PIC_FWD_BURST_MS) || 2000;
+    setTimeout(() => {
+      this.withPicFwdBurstLock(key, () => this.catchUpPicFwdBurst(kindKey, chatId, message, { olderOnly: false }))
+        .catch((error) => Utils.log(`⚠️ ${this.picKind(kindKey).label} quét ảnh sót: ${error.message}`))
+        .finally(() => this.picFwdBurstResweeps.delete(key));
+    }, wait);
+  }
+
   /**
    * Album ảnh (đặc biệt từ 9 ảnh trở lên): Telegram thường không báo đủ từng tin mới,
    * GramJS không tự catch-up → chỉ 1–2 ảnh cuối tới bot. Khi thấy 1 ảnh của album,
@@ -6372,25 +6461,37 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       );
       if (!rule) return;
 
-      if (isPhoto && !opts.fromAlbumSweep && Utils.isMediaGroup(message)) {
-        this.schedulePicFwdAlbumSweep(kindKey, chatId, message);
+      const run = async () => {
+        if (isPhoto && !opts.fromBurstSweep && !opts.fromAlbumSweep) {
+          await this.catchUpPicFwdBurst(kindKey, chatId, message);
+          this.schedulePicFwdBurstResweep(kindKey, chatId, message);
+        }
+        if (isPhoto && !opts.fromAlbumSweep && !opts.fromBurstSweep && Utils.isMediaGroup(message)) {
+          this.schedulePicFwdAlbumSweep(kindKey, chatId, message);
+        }
+
+        const key = `${kindKey}_${chatId}_${message.id}`;
+        if (this.processedMessages.has(key)) return;
+        this.processedMessages.set(key, Date.now());
+
+        const prev = this.picFwdQueues.get(rule.id) || Promise.resolve();
+        const job = prev
+          .catch(() => {})
+          .then(() =>
+            isPhoto
+              ? this.forwardPicFwdPhoto(kindKey, message, chatId, rule)
+              : this.forwardPicFwdText(kindKey, message, chatId, rule)
+          );
+        this.picFwdQueues.set(rule.id, job);
+        await job;
+        if (this.picFwdQueues.get(rule.id) === job) this.picFwdQueues.delete(rule.id);
+      };
+
+      if (isPhoto && !opts.fromBurstSweep && !opts.fromAlbumSweep) {
+        await this.withPicFwdBurstLock(`${kindKey}_${chatId}`, run);
+      } else {
+        await run();
       }
-
-      const key = `${kindKey}_${chatId}_${message.id}`;
-      if (this.processedMessages.has(key)) return;
-      this.processedMessages.set(key, Date.now());
-
-      const prev = this.picFwdQueues.get(rule.id) || Promise.resolve();
-      const job = prev
-        .catch(() => {})
-        .then(() =>
-          isPhoto
-            ? this.forwardPicFwdPhoto(kindKey, message, chatId, rule)
-            : this.forwardPicFwdText(kindKey, message, chatId, rule)
-        );
-      this.picFwdQueues.set(rule.id, job);
-      await job;
-      if (this.picFwdQueues.get(rule.id) === job) this.picFwdQueues.delete(rule.id);
     } catch (error) {
       Utils.log(`❌ Lỗi ${kind.cmd}: ${error.message}`);
     }
