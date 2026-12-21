@@ -752,6 +752,30 @@ Utils.saveSettings = () => true;
   else process.env.PIC_FWD_PIN_MS = prevPin;
   for (const timer of pinBot.picFwdPinTimers.values()) clearTimeout(timer);
 }
+{
+  const bot = new T();
+  const info = { account: '0123456789', name: 'NGUYEN VAN A' };
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('', '', 3, '', info),
+    'STK: 0123456789\nTên: NGUYEN VAN A\n#3',
+    'Pic5 caption có STK và tên'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('1tr', 'ghi chú rule', 4, 'ck', info),
+    '1tr\nSTK: 0123456789\nTên: NGUYEN VAN A\nghi chú rule\nck\n#4',
+    'Pic5 caption giữ gốc, rule, noidung'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('STK: 0123456789\nTên: NGUYEN VAN A', '', 5, '', info),
+    'STK: 0123456789\nTên: NGUYEN VAN A\n#5',
+    'Pic5 không lặp STK/tên đã có trong caption gốc'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('', '', 6, '', { account: '0123 456 789' }),
+    'STK: 0123456789\n#6',
+    'Pic5 thiếu tên thì chỉ thêm STK'
+  );
+}
 
 console.log('pic3 tests OK');
   process.exit(0);
