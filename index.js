@@ -9,7 +9,6 @@ const config = require('./config');
 const Utils = require('./utils');
 const Storage = require('./storage');
 const Ai = require('./ai');
-const ClaudeCode = require('./claude-code');
 const { WfRunner } = require('./workflow-wf1');
 const { Wf2BdsdRunner } = require('./workflow-wf2');
 const { Wf4Runner, looksLikeWf4List } = require('./workflow-wf4');
@@ -72,7 +71,6 @@ class BankTransactionUserbot {
     // setforward A→B: destMsgId (B) → sourceMsgId (A) để mirror reply 1/2/3
     this.forwardMirrorMap = new Map();
     this.forwardMirrorTtlMs = 2 * 60 * 60 * 1000; // TTL ~2h
-    this.ratePending = new Map();
     this.picFwdQueues = new Map();
     this.picFwdPending = new Map(); // pic3 thiếu số tiền: chờ edit / tin kế tiếp để sửa caption ở nhóm B
     this.pic2AlbumPending = new Map(); // album pic2: chờ đủ ảnh rồi reply một lần vào album
@@ -80,15 +78,9 @@ class BankTransactionUserbot {
     this.nameCache = new Map();
     /** chat đích → thời điểm hết hạn: bỏ qua tin outgoing do pic3/pic4 vừa gửi (chống vòng A↔B) */
     this.picFwdOutboundUntil = new Map();
-    this.okxRateCache = null;
-    this.rateWaitMs = 20 * 60 * 1000;
     this.aiHistory = new Ai.ChatHistoryStore(config.aiMaxHistory || 12);
     this.controlServer = null;
     this.aiBusyChats = new Set();
-    this.claudeCodeBusy = false;
-    this.claudeCodeBusyChats = new Set();
-    /** chatId → timestamp: bỏ qua tin outgoing (echo reply của bot) sau khi /cc trả lời */
-    this.claudeCodeSuppressOutUntil = new Map();
     this.wf1 = new WfRunner(this, { id: 'wf1', label: 'WF1', keepSeconds: false });
     this.wf2 = new Wf2BdsdRunner(this);
     this.wf3 = new WfRunner(this, { id: 'wf3', label: 'WF3', keepSeconds: true });
@@ -100,19 +92,17 @@ class BankTransactionUserbot {
     this.migratePic2Settings();
     this.migrateCopyAllWatermark();
     this.migrateMirrorTriggers();
-    this.migrateRateDesk();
+    this.migrateRemoveRateDesk();
     this.migrateCopyPolicy();
+    this.migrateRemoveTelegramAiAndCc();
     
     Utils.log('🤖 Bank Transaction Userbot khởi tạo');
     Utils.log(`📊 Chế độ: Reply theo từng nhóm`);
     const aiInfo = Ai.describeAiSetup(this.settings);
     Utils.log(
-      `🧠 AI: ${aiInfo.label}/${aiInfo.model} (${aiInfo.configured ? 'có key' : 'chưa key'}) — auto-reply mặc định TẮT, bật bằng /ai on`
+      `🧠 AI: ${aiInfo.label}/${aiInfo.model} (${aiInfo.configured ? 'có key' : 'chưa key'}) — vision Pic và Control API`
     );
-    const cc = ClaudeCode.describeSetup();
-    Utils.log(
-      `🦞 Claude Code pilot: ${cc.enabled ? 'bật' : 'tắt'} — binary ${cc.binaryOk ? cc.bin : 'chưa thấy'}; /cc|/wf* theo admin Telegram của đúng nhóm (không dùng admin bot cục bộ)`
-    );
+    Utils.log('🦞 /wf* theo admin Telegram của đúng nhóm (không dùng admin bot cục bộ)');
   }
 
   // Migrate từ format cũ (global replyEnabled) sang format mới (group-specific)
@@ -192,10 +182,34 @@ class BankTransactionUserbot {
     Utils.setCopyPolicyEnabled(this.settings.copyPolicyEnabled);
   }
 
-  migrateRateDesk() {
-    if (Utils.ensureRateDesk(this.settings)) {
+  /** Tắt AI chat / Claude Code pilot còn sót trong settings sau khi gỡ /ai và /cc. */
+  migrateRemoveTelegramAiAndCc() {
+    const gs = this.settings.groupSettings;
+    if (!gs || typeof gs !== 'object') return;
+    let changed = false;
+    for (const id of Object.keys(gs)) {
+      const g = gs[id];
+      if (!g || typeof g !== 'object') continue;
+      if (g.aiEnabled === true || g.claudeCodePilot === true || g.aiPrompt) {
+        const next = { ...g };
+        delete next.aiEnabled;
+        delete next.aiPrompt;
+        delete next.claudeCodePilot;
+        gs[id] = next;
+        changed = true;
+      }
+    }
+    if (changed) {
       Utils.saveSettings(this.settings);
-      Utils.log('✅ Đã khởi tạo rateDesk');
+      Utils.log('✅ Đã tắt AI chat và Claude Code pilot còn sót trong settings');
+    }
+  }
+
+  migrateRemoveRateDesk() {
+    if (this.settings && Object.prototype.hasOwnProperty.call(this.settings, 'rateDesk')) {
+      delete this.settings.rateDesk;
+      Utils.saveSettings(this.settings);
+      Utils.log('✅ Đã gỡ cấu hình /huilv còn sót trong settings');
     }
   }
 
@@ -377,7 +391,7 @@ class BankTransactionUserbot {
       try {
         await this.handlePicFwdEditedMessage(event);
       } catch (error) {
-        Utils.log(`❌ Lỗi xử lý tin edit (pic3/pic5): ${error.message}`);
+        Utils.log(`❌ Lỗi xử lý tin edit (pic3): ${error.message}`);
       }
     }, new EditedMessage({}));
 
@@ -613,38 +627,34 @@ class BankTransactionUserbot {
 
       // WF4 / WF2: list /bdsd — route theo session (mutex, tránh cướp tin)
       if (await this.isWfCcAllowed(message, chatId)) {
-        const chatKeyList = String(chatId);
-        const suppressUntilList = this.claudeCodeSuppressOutUntil.get(chatKeyList) || 0;
-        if (!(message.out && Date.now() < suppressUntilList)) {
-          // /wf1 + list Cộng/Trừ + SĐT: thuộc WF1 (logic pha B) — không để WF2/WF4 hearing cướp
-          const wf1ListExclusive = isWf1AnnotatedRepairMessage(messageText);
-          if (!wf1ListExclusive) {
-            if (
-              this.wf4.isAwaitingList(chatId) ||
-              (this.wf4.isActive(chatId) && looksLikeWf4List(messageText)) ||
-              (this.wf4.isAwaitingUserInput(chatId) && looksLikeWf4List(messageText))
-            ) {
-              this.processedMessages.set(messageKey, currentTime);
-              const handledWf4 = await this.wf4.handleIncomingList(
-                chatId,
-                messageText,
-                messageId
-              );
-              if (handledWf4) return;
-            }
-            // WF2 chỉ nghe list ở đúng chat đã /wf2 on (không nhận list thuần từ nhóm khác)
-            if (
-              !this.wf4.isActive(chatId) &&
-              (this.wf2.isAwaitingUserInput(chatId) || this.wf2.isBusy(chatId))
-            ) {
-              this.processedMessages.set(messageKey, currentTime);
-              const handledWf2 = await this.wf2.handleIncomingList(
-                chatId,
-                messageText,
-                messageId
-              );
-              if (handledWf2) return;
-            }
+        // /wf1 + list Cộng/Trừ + SĐT: thuộc WF1 (logic pha B) — không để WF2/WF4 hearing cướp
+        const wf1ListExclusive = isWf1AnnotatedRepairMessage(messageText);
+        if (!wf1ListExclusive) {
+          if (
+            this.wf4.isAwaitingList(chatId) ||
+            (this.wf4.isActive(chatId) && looksLikeWf4List(messageText)) ||
+            (this.wf4.isAwaitingUserInput(chatId) && looksLikeWf4List(messageText))
+          ) {
+            this.processedMessages.set(messageKey, currentTime);
+            const handledWf4 = await this.wf4.handleIncomingList(
+              chatId,
+              messageText,
+              messageId
+            );
+            if (handledWf4) return;
+          }
+          // WF2 chỉ nghe list ở đúng chat đã /wf2 on (không nhận list thuần từ nhóm khác)
+          if (
+            !this.wf4.isActive(chatId) &&
+            (this.wf2.isAwaitingUserInput(chatId) || this.wf2.isBusy(chatId))
+          ) {
+            this.processedMessages.set(messageKey, currentTime);
+            const handledWf2 = await this.wf2.handleIncomingList(
+              chatId,
+              messageText,
+              messageId
+            );
+            if (handledWf2) return;
           }
         }
       }
@@ -654,12 +664,6 @@ class BankTransactionUserbot {
         // Mark as processed cho commands
         this.processedMessages.set(messageKey, currentTime);
         await this.handleCommand(messageText, chatId, messageId, message);
-        return;
-      }
-
-      const rateHandled = await this.handleRateDeskMessage(message, messageText);
-      if (rateHandled) {
-        this.processedMessages.set(messageKey, currentTime);
         return;
       }
 
@@ -714,6 +718,16 @@ class BankTransactionUserbot {
             return;
           }
 
+          if (
+            groupSettings.replyStk &&
+            !Utils.messageHasReplyStk(messageText, groupSettings.replyStk)
+          ) {
+            Utils.log(
+              `⏭️ /1 chỉ reply STK ${groupSettings.replyStk} — tin không có STK này (${messageKey})`
+            );
+            return;
+          }
+
           // Cho phép reply cả tin nhắn từ chính mình nếu là tin nhắn giao dịch cộng
           await this.handleTransactionMessage(message, messageText);
           return;
@@ -726,54 +740,23 @@ class BankTransactionUserbot {
         !String(messageText).startsWith('/') &&
         (await this.isWfCcAllowed(message, chatId))
       ) {
-        const chatKeyWf = String(chatId);
-        const suppressUntilWf = this.claudeCodeSuppressOutUntil.get(chatKeyWf) || 0;
-        if (!(message.out && Date.now() < suppressUntilWf)) {
-          for (const runner of [this.wf1, this.wf3, this.wf4]) {
-            if (!runner.isAwaitingUserInput(chatId)) continue;
-            // WF4 await_list xử lý ở block list phía trên
-            if (runner === this.wf4 && this.wf4.isAwaitingList(chatId)) continue;
-            this.processedMessages.set(messageKey, currentTime);
-            const handled = await runner.handleUserAccountPick(
-              chatId,
-              messageText,
-              messageId
-            );
-            if (handled) return;
-          }
-        }
-      }
-
-      // Claude Code pilot (/cc on): nhận tin thường, cả Saved Messages (outgoing).
-      // Không cần gõ /cc mỗi lần. Bỏ qua echo reply của chính bot.
-      if (
-        groupSettings.claudeCodePilot === true &&
-        messageText.trim() &&
-        !String(messageText).startsWith('/') &&
-        (await this.isWfCcAllowed(message, chatId))
-      ) {
-        const chatKey = String(chatId);
-        const suppressUntil = this.claudeCodeSuppressOutUntil.get(chatKey) || 0;
-        const busy =
-          this.claudeCodeBusy || this.claudeCodeBusyChats.has(chatKey);
-        if (message.out && (busy || Date.now() < suppressUntil)) {
-          // echo từ sendReply / đang xử lý — không gọi Claude lại
-        } else {
+        for (const runner of [this.wf1, this.wf3, this.wf4]) {
+          if (!runner.isAwaitingUserInput(chatId)) continue;
+          // WF4 await_list xử lý ở block list phía trên
+          if (runner === this.wf4 && this.wf4.isAwaitingList(chatId)) continue;
           this.processedMessages.set(messageKey, currentTime);
-          await this.handleClaudeCodePilotMessage(message, messageText);
-          return;
+          const handled = await runner.handleUserAccountPick(
+            chatId,
+            messageText,
+            messageId
+          );
+          if (handled) return;
         }
       }
 
       // Skip tin outgoing (trừ giao dịch ở trên)
       if (message.out) {
         return;
-      }
-
-      // AI auto-reply theo chat (mặc định TẮT — /ai on)
-      if (groupSettings.aiEnabled === true && messageText.trim()) {
-        this.processedMessages.set(messageKey, currentTime);
-        await this.handleAiChatMessage(message, messageText, groupSettings);
       }
 
     } finally {
@@ -1241,30 +1224,6 @@ class BankTransactionUserbot {
         );
         break;
 
-      case '/z':
-        if (!this.isOwnerOrAdmin(originalMessage)) {
-          await this.sendReply(
-            chatId,
-            messageId,
-            '❌ Chỉ admin mới có thể sử dụng lệnh này'
-          );
-          return;
-        }
-        await this.handleZCommand(chatId, messageId, originalMessage);
-        break;
-
-      case '/huilv':
-        if (!this.isOwnerOrAdmin(originalMessage)) {
-          await this.sendReply(
-            chatId,
-            messageId,
-            '❌ Chỉ admin mới có thể sử dụng lệnh này'
-          );
-          return;
-        }
-        await this.handleHuilvCommand(args, chatId, messageId);
-        break;
-
       case '/okx':
         await this.handleOkxCommand(chatId, messageId);
         break;
@@ -1332,51 +1291,6 @@ class BankTransactionUserbot {
           return;
         }
         await this.handleCalCommand(['off'], chatId, messageId);
-        break;
-
-      case '/ai':
-        if (!this.isOwnerOrAdmin(originalMessage)) {
-          await this.sendReply(
-            chatId,
-            messageId,
-            '❌ Chỉ admin mới có thể sử dụng lệnh này'
-          );
-          return;
-        }
-        await this.handleAiCommand(args, chatId, messageId);
-        break;
-
-      case '/aion':
-        if (!this.isOwnerOrAdmin(originalMessage)) {
-          await this.sendReply(
-            chatId,
-            messageId,
-            '❌ Chỉ admin mới có thể sử dụng lệnh này'
-          );
-          return;
-        }
-        await this.handleAiCommand(['on'], chatId, messageId);
-        break;
-
-      case '/aioff':
-        if (!this.isOwnerOrAdmin(originalMessage)) {
-          await this.sendReply(
-            chatId,
-            messageId,
-            '❌ Chỉ admin mới có thể sử dụng lệnh này'
-          );
-          return;
-        }
-        await this.handleAiCommand(['off'], chatId, messageId);
-        break;
-
-      case '/cc':
-      case '/claude':
-      case '/claudecode':
-        if (await this.denyIfNotWfCcAllowed(originalMessage, chatId, messageId, 'Claude Code pilot')) {
-          return;
-        }
-        await this.handleClaudeCodeCommand(args, chatId, messageId);
         break;
 
       case '/wfbot':
@@ -1453,208 +1367,6 @@ class BankTransactionUserbot {
     }
   }
 
-  /** Phần chữ sau /z hoặc /z@bot — giữ nguyên khoảng trắng trong caption */
-  extractZCaption(messageText) {
-    const raw = String(messageText || '').trim();
-    const match = raw.match(/^\/z(?:@\S+)?\s*([\s\S]*)$/i);
-    return match ? match[1].trim() : '';
-  }
-
-  resolveZMediaPath(filePath) {
-    const path = require('path');
-    if (!filePath) return '';
-    return path.isAbsolute(filePath) ? filePath : path.join(__dirname, filePath);
-  }
-
-  async writeDownloadedZMedia(data, dest) {
-    const fs = require('fs');
-    const path = require('path');
-    const fsp = fs.promises;
-    if (Buffer.isBuffer(data) || data instanceof Uint8Array) {
-      await fsp.writeFile(dest, Buffer.from(data));
-      return;
-    }
-    if (typeof data === 'string' && data) {
-      if (path.resolve(data) !== path.resolve(dest)) {
-        await fsp.copyFile(data, dest);
-      }
-      return;
-    }
-    if (data && typeof data === 'object') {
-      const buf = data.buffer || data.bytes;
-      if (Buffer.isBuffer(buf) || buf instanceof Uint8Array) {
-        await fsp.writeFile(dest, Buffer.from(buf));
-        return;
-      }
-      if (typeof data.path === 'string' && fs.existsSync(data.path)) {
-        if (path.resolve(data.path) !== path.resolve(dest)) {
-          await fsp.copyFile(data.path, dest);
-        }
-        return;
-      }
-    }
-    throw new Error('downloadMedia trả về dữ liệu không ghi được');
-  }
-
-  /**
-   * /z — một slot toàn bot.
-   * Tin có ảnh/video, hoặc reply ảnh/video: lưu (ghi đè).
-   * Đúng /z không media: gửi lại rồi xóa tin lệnh.
-   */
-  async handleZCommand(chatId, messageId, originalMessage) {
-    const Z_CAPTION_MAX = 1024;
-    try {
-      const messageText = originalMessage?.message || originalMessage?.text || '';
-      const caption = this.extractZCaption(messageText);
-      const isBare = /^\/z(?:@\S+)?$/i.test(String(messageText || '').trim());
-
-      const ownKind = Utils.getZMediaKind(originalMessage);
-      if (originalMessage && originalMessage.media) {
-        if (!ownKind) {
-          await this.sendReply(chatId, messageId, '❗ Chỉ lưu được ảnh hoặc video');
-          return;
-        }
-        if (caption.length > Z_CAPTION_MAX) {
-          await this.sendReply(chatId, messageId, '❗ Caption tối đa 1024 ký tự');
-          return;
-        }
-        await this.saveZMedia(originalMessage, ownKind, caption, chatId, messageId, originalMessage);
-        return;
-      }
-
-      const replyToMsgId = originalMessage?.replyTo?.replyToMsgId;
-      if (replyToMsgId) {
-        const messages = await this.client.getMessages(chatId, { ids: [replyToMsgId] });
-        const replied = messages && messages.length > 0 ? messages[0] : null;
-        const replyKind = Utils.getZMediaKind(replied);
-        if (replyKind) {
-          if (caption.length > Z_CAPTION_MAX) {
-            await this.sendReply(chatId, messageId, '❗ Caption tối đa 1024 ký tự');
-            return;
-          }
-          await this.saveZMedia(replied, replyKind, caption, chatId, messageId, originalMessage);
-          return;
-        }
-        if (replied && replied.media) {
-          await this.sendReply(chatId, messageId, '❗ Tin được reply không phải ảnh hoặc video');
-          return;
-        }
-      }
-
-      if (isBare) {
-        await this.recallZMedia(chatId, messageId);
-        return;
-      }
-
-      await this.sendReply(
-        chatId,
-        messageId,
-        '❗ Gửi ảnh/video với caption bắt đầu bằng /z, hoặc reply ảnh/video bằng /z <caption>. Gõ /z để gửi lại.'
-      );
-    } catch (error) {
-      Utils.log(`❌ Lỗi /z: ${error.message}`);
-      await this.sendReply(chatId, messageId, '❌ Có lỗi khi xử lý /z');
-    }
-  }
-
-  async saveZMedia(sourceMessage, kind, caption, chatId, messageId, commandMessage) {
-    const fs = require('fs');
-    const path = require('path');
-    const fsp = fs.promises;
-    const dir = path.join(__dirname, 'z-media');
-    await fsp.mkdir(dir, { recursive: true });
-
-    const ext = Utils.zMediaFileExtension(sourceMessage, kind);
-    const relPath = `z-media/saved.${ext}`;
-    const dest = path.join(dir, `saved.${ext}`);
-
-    const data = await this.invokeFloodSafe(
-      () => this.client.downloadMedia(sourceMessage, {}),
-      'downloadMedia /z'
-    );
-    if (!data) {
-      await this.sendReply(chatId, messageId, '❌ Không tải được ảnh/video');
-      return;
-    }
-
-    const tmp = path.join(dir, `incoming-${Date.now()}.${ext}`);
-    try {
-      await this.writeDownloadedZMedia(data, tmp);
-      await fsp.copyFile(tmp, dest);
-    } finally {
-      if (fs.existsSync(tmp) && path.resolve(tmp) !== path.resolve(dest)) {
-        await fsp.unlink(tmp).catch(() => {});
-      }
-    }
-
-    const prevPath = this.settings.zSaved && this.settings.zSaved.filePath;
-    if (prevPath) {
-      const prevAbs = this.resolveZMediaPath(prevPath);
-      if (prevAbs && path.resolve(prevAbs) !== path.resolve(dest)) {
-        try {
-          if (fs.existsSync(prevAbs)) await fsp.unlink(prevAbs);
-        } catch (e) {
-          Utils.log(`⚠️ Không xóa được file /z cũ: ${e.message}`);
-        }
-      }
-    }
-
-    this.settings.zSaved = {
-      filePath: relPath,
-      kind,
-      caption: caption || '',
-      savedAt: new Date().toISOString(),
-      savedBy: Utils.getMessageSenderUserId(commandMessage),
-    };
-    Utils.saveSettings(this.settings);
-
-    const label = kind === 'video' ? 'video' : 'ảnh';
-    Utils.log(`💾 /z đã lưu ${label} → ${relPath}`);
-    await this.sendReply(
-      chatId,
-      messageId,
-      `✅ Đã lưu ${label}. Gõ /z (không kèm media) để gửi lại.`
-    );
-  }
-
-  async recallZMedia(chatId, messageId) {
-    const fs = require('fs');
-    const saved = this.settings.zSaved;
-    if (!saved || !saved.filePath) {
-      await this.sendReply(chatId, messageId, '❗ Chưa lưu ảnh hoặc video. Gửi media kèm /z hoặc reply /z <caption>.');
-      return;
-    }
-    const abs = this.resolveZMediaPath(saved.filePath);
-    if (!abs || !fs.existsSync(abs)) {
-      await this.sendReply(chatId, messageId, '❗ File đã lưu không còn. Hãy lưu lại ảnh hoặc video.');
-      return;
-    }
-
-    try {
-      await this.invokeFloodSafe(
-        () =>
-          this.client.sendFile(chatId, {
-            file: abs,
-            caption: saved.caption || '',
-            forceDocument: false,
-            supportsStreaming: saved.kind === 'video',
-          }),
-        'sendFile /z'
-      );
-    } catch (error) {
-      Utils.log(`❌ /z gửi lại thất bại: ${error.message}`);
-      await this.sendReply(chatId, messageId, '❌ Không gửi lại được ảnh/video đã lưu');
-      return;
-    }
-
-    try {
-      await this.client.deleteMessages(chatId, [messageId], { revoke: true });
-      Utils.log('🗑️ Đã xóa tin /z sau khi gửi lại');
-    } catch (error) {
-      Utils.log(`⚠️ Đã gửi /z nhưng không xóa được tin lệnh: ${error.message}`);
-    }
-  }
-
   // Xử lý command /1 on/off (theo từng group)
   async handleReplyCommand(args, chatId, messageId) {
     const groupId = chatId.toString();
@@ -1668,28 +1380,62 @@ class BankTransactionUserbot {
 
     if (args.length === 0) {
       const status = currentGroupSettings.replyEnabled ? 'BẬT' : 'TẮT';
-      await this.sendReply(chatId, messageId, `⚙️ Trạng thái reply cho nhóm này: ${status}\nDùng /1 on để bật, /1 off để tắt`);
+      const stkLine =
+        currentGroupSettings.replyEnabled && currentGroupSettings.replyStk
+          ? `\n🔢 Chỉ reply giao dịch cộng có STK: ${currentGroupSettings.replyStk}`
+          : currentGroupSettings.replyEnabled
+            ? '\n➕ Reply mọi giao dịch cộng'
+            : '';
+      await this.sendReply(
+        chatId,
+        messageId,
+        `⚙️ Trạng thái reply cho nhóm này: ${status}${stkLine}\nDùng /1 on để bật mọi GD cộng, /1 on [stk] để chỉ reply STK, /1 off để tắt`
+      );
       return;
     }
 
     const action = args[0].toLowerCase();
 
     if (action === 'on') {
-      this.settings.groupSettings[groupId] = { ...currentGroupSettings, replyEnabled: true };
+      const stkRaw = args.slice(1).join(' ');
+      const next = { ...currentGroupSettings, replyEnabled: true };
+      if (stkRaw.trim()) {
+        const replyStk = Utils.normalizeReplyStk(stkRaw);
+        if (!replyStk) {
+          await this.sendReply(
+            chatId,
+            messageId,
+            '❗ STK không hợp lệ. Dùng 4–32 chữ số, ví dụ: /1 on 20918031 (có thể gõ khoảng trắng)'
+          );
+          return;
+        }
+        next.replyStk = replyStk;
+      } else {
+        delete next.replyStk;
+      }
+      this.settings.groupSettings[groupId] = next;
       Utils.saveSettings(this.settings);
-      Utils.log(`🟢 Chức năng reply đã BẬT cho group ${groupId}`);
+      Utils.log(
+        next.replyStk
+          ? `🟢 Chức năng reply đã BẬT cho group ${groupId} (STK ${next.replyStk})`
+          : `🟢 Chức năng reply đã BẬT cho group ${groupId}`
+      );
       await this.sendReply(
         chatId,
         messageId,
-        '✅ Đã BẬT reply giao dịch cho nhóm này\n➕ Chỉ reply `1` cho giao dịch **cộng (+)**\n➖ Giao dịch **trừ (−)** không reply'
+        next.replyStk
+          ? `✅ Đã BẬT reply giao dịch cho nhóm này\n🔢 Chỉ reply \`1\` khi tin cộng có STK \`${next.replyStk}\`\n➕ Chỉ reply giao dịch **cộng (+)**\n➖ Giao dịch **trừ (−)** không reply`
+          : '✅ Đã BẬT reply giao dịch cho nhóm này\n➕ Chỉ reply `1` cho giao dịch **cộng (+)**\n➖ Giao dịch **trừ (−)** không reply'
       );
     } else if (action === 'off') {
-      this.settings.groupSettings[groupId] = { ...currentGroupSettings, replyEnabled: false };
+      const next = { ...currentGroupSettings, replyEnabled: false };
+      delete next.replyStk;
+      this.settings.groupSettings[groupId] = next;
       Utils.saveSettings(this.settings);
       Utils.log(`🔴 Chức năng reply đã TẮT cho group ${groupId}`);
       await this.sendReply(chatId, messageId, '❌ Đã TẮT chức năng reply giao dịch cho nhóm này');
     } else {
-      await this.sendReply(chatId, messageId, '❗ Sử dụng: /1 on hoặc /1 off');
+      await this.sendReply(chatId, messageId, '❗ Sử dụng: /1 on [stk], /1 on, hoặc /1 off');
     }
   }
 
@@ -1785,7 +1531,11 @@ class BankTransactionUserbot {
   async handleStatusCommand(chatId, messageId) {
     const groupId = chatId.toString();
     const groupSettings = this.settings.groupSettings?.[groupId] || { replyEnabled: false };
-    const status = groupSettings.replyEnabled ? '🟢 BẬT' : '🔴 TẮT';
+    const status = groupSettings.replyEnabled
+      ? groupSettings.replyStk
+        ? `🟢 BẬT (STK ${groupSettings.replyStk})`
+        : '🟢 BẬT'
+      : '🔴 TẮT';
     const calGlobal =
       this.settings.calEnabled !== true
         ? '🔴 TẮT'
@@ -1798,19 +1548,10 @@ class BankTransactionUserbot {
     const hours = Math.floor(uptime / 3600);
     const minutes = Math.floor((uptime % 3600) / 60);
     
-    const aiChatStatus = groupSettings.aiEnabled === true ? '🟢 BẬT' : '🔴 TẮT';
-    const aiSetup = Ai.describeAiSetup(this.settings);
-    const aiKeyStatus = aiSetup.configured ? '🟢 có key' : '🔴 chưa key';
-
     // Đếm số group đã bật reply
     const groupReplyCount = this.settings.groupSettings ?
       Object.values(this.settings.groupSettings).filter((g) => g.replyEnabled).length : 0;
     const groupReplyStatus = groupReplyCount > 0 ? `🟢 ${groupReplyCount} groups` : '🔴 TẮT';
-    const aiEnabledCount = this.settings.groupSettings
-      ? Object.values(this.settings.groupSettings).filter((g) => g.aiEnabled === true).length
-      : 0;
-    const aiGlobalStatus =
-      aiEnabledCount > 0 ? `🟢 ${aiEnabledCount} chats` : '🔴 TẮT hết';
     // Đếm số pic2 rules (tất cả nhóm)
     const pic2RuleCount = Utils.countPic2Rules(this.settings);
     const pic2Status = pic2RuleCount > 0 ? `🟢 ${pic2RuleCount} rules` : '🔴 TẮT';
@@ -1837,9 +1578,6 @@ class BankTransactionUserbot {
 
 🤖 Bot: Đang hoạt động
 ⚙️ Reply giao dịch (nhóm này): ${status}
-🧠 AI chat (nhóm này): ${aiChatStatus}
-🧠 AI provider: ${aiSetup.label}/${aiSetup.model} (${aiKeyStatus})
-🧠 AI đã bật: ${aiGlobalStatus}
 🔢 Máy tính /cal (toàn bot): ${calGlobal}
 🌐 Reply giao dịch (tổng): ${groupReplyStatus}
 💬 Tin nhắn reply: "${this.settings.replyMessage}"
@@ -1852,10 +1590,8 @@ class BankTransactionUserbot {
 ⏱️ Uptime: ${hours}h ${minutes}m
 
 📝 Commands:
-/1 on - Bật reply giao dịch cộng (+) bằng "1" (trừ/− không reply)
+/1 on [stk] - Bật reply giao dịch cộng (+) bằng "1"; kèm STK thì chỉ reply tin có STK đó (trừ/− không reply)
 /1 off - Tắt reply cho nhóm này
-/ai on|off - Bật/tắt AI chat cho nhóm này (mặc định tắt) 👑
-/ai provider openai|claude|grok - Đổi model provider 👑
 /cal on - Bật máy tính toàn bot, mọi người gõ biểu thức (admin) 👑
 /cal on admin - Bật máy tính, chỉ admin gõ biểu thức (admin) 👑
 /cal onp - Bật máy tính, chỉ trong chat cá nhân với userbot (admin) 👑
@@ -1880,7 +1616,6 @@ class BankTransactionUserbot {
 /bdl - Batch copy posts theo khoảng link 👑
 /dls - Tải 1 story từ link 👑
 /bdls - Batch stories theo khoảng link 👑
-/z - Lưu hoặc gửi lại 1 ảnh/video 👑
 /okx - Liệt kê giá 10 thương nhân cột Mua OKX mốc 100 triệu
 /binan - Liệt kê giá 10 thương nhân cột Mua Binance mốc 100 triệu
 /help2 hoặc /help 2 - Hướng dẫn đầy đủ (admin) 👑
@@ -1900,26 +1635,10 @@ class BankTransactionUserbot {
 1. Tự động phát hiện tin nhắn giao dịch ngân hàng và reply bằng số "1"
 2. Tự động reply hình ảnh từ user cụ thể trong group cụ thể
 3. Chuyển tiếp tự động tin nhắn (text, ảnh, video, file, albums) với emoji/text triggers
-4. AI chat theo từng nhóm/DM (Claude/Grok/OpenAI) — **mặc định TẮT**, bật bằng \`/ai on\`
-5. Claude Code pilot (iPhone Telegram → Claude Code trên VPS cầm bot) — \`/cc on\` 👑
-6. WF1 — sửa TG không giây · WF3 — sửa TG có giây · WF2 — gửi list \`/bdsd\` 👑
-5. Control API localhost để Cursor/Claude/Grok điều khiển gửi tin, đọc chat, bật AI
+4. WF1 — sửa TG không giây · WF3 — sửa TG có giây · WF2 — gửi list \`/bdsd\` 👑
+5. Control API localhost để Cursor/Claude/Grok điều khiển gửi tin, đọc chat
 
-**Commands - AI chat (👑 admin, theo từng chat — mặc định TẮT):**
-/ai — Xem trạng thái AI của chat này + provider
-/ai on — Bật AI auto-reply cho **chat đang gõ**
-/ai off — Tắt AI auto-reply cho chat này
-/ai on [chatId] — Bật AI cho chat khác
-/ai off [chatId] — Tắt AI cho chat khác
-/ai prompt [nội dung] — Đặt system prompt riêng cho chat này
-/ai prompt clear — Xóa prompt riêng (dùng prompt global)
-/ai clear — Xóa lịch sử hội thoại AI trong RAM của chat này
-/ai provider openai|claude|grok — Đổi provider (cần key trong .env)
-/ai model [tên-model] — Đổi model runtime
-/aion — tương đương /ai on
-/aioff — tương đương /ai off
-Cần API key: OPENAI_API_KEY / ANTHROPIC_API_KEY / XAI_API_KEY tùy provider.
-Control API (ý 2): đặt CONTROL_API_TOKEN → HTTP \`127.0.0.1:3847\` (Bearer token). Agent trên cùng VPS curl để gửi tin / bật AI / đọc lịch sử.
+Control API (ý 2): đặt CONTROL_API_TOKEN → HTTP \`127.0.0.1:3847\` (Bearer token). Agent trên cùng VPS curl để gửi tin / đọc lịch sử.
 
 **Commands - Máy tính (/cal, 👑 chỉ admin bật/tắt — toàn bot):**
 /cal on - Bật: **mọi nhóm/kênh** — **mọi người** gửi biểu thức; bot trả **chỉ kết quả** (quote tin gốc)
@@ -1975,15 +1694,9 @@ Giống /pic3 (kể cả liên kết Pic4 và /pic5 seq) nhưng tạo ảnh Viet
 \`/pic5 noidung [nhóm A] [nội dung]\` — ghi chú theo nhóm A (ưu tiên hơn toàn bot). \`off\` / trống để tắt.
 Ví dụ: /pic5 on -1001111111111 -1002222222222 123456789,@user
 
-**Lưu ý Pic2:** chỉ chạy khi user gửi **ảnh** (không tính sticker). Album nhiều ảnh: reply **một lần** vào album. Nhiều rule cùng khớp một user → dùng rule **đầu tiên** trong list (một reply cho một tin ảnh, hoặc một reply cho cả album).
+**Lưu ý Pic2:** chỉ chạy khi user gửi **ảnh** (không tính sticker). Album nhiều ảnh: reply **một lần** vào album. Nhiều rule cùng khớp một user → dùng rule **đầu tiên** trong list (một reply cho một tin ảnh, hoặc một reply cho cả album). Caption có dấu cách, chữ x hoặc dấu chấm thì bot không tự reply.
 **Pic2 với id userbot (\`self\` hoặc id của chính bot):** reply nội dung X được gửi xong sẽ tự xóa sau 1 giây (dùng làm tín hiệu cho bot khác, vd bot kế toán). Rule cho user khác không bị xóa.
 **Pic2 + setforward:** \`/pic2 on [nhóm_đích] self [nội dung]\` — nhận ảnh do chính bot gửi khi /setforward copy sang nhóm đó.
-
-**Commands - /z (lưu 1 ảnh hoặc video, 👑 admin, một mục toàn bot):**
-Gửi ảnh hoặc video, caption bắt đầu bằng \`/z\` rồi đến chữ cần giữ — ví dụ caption: \`/z Bán hàng ca đêm\`
-Reply một tin ảnh/video bằng \`/z <caption>\` — lưu media của tin đó. Caption có thể để trống.
-\`/z\` — gửi lại ảnh/video đã lưu kèm caption, rồi xóa tin \`/z\`.
-Chỉ một ảnh hoặc một video (không gom album). File, voice, sticker không được lưu. Lưu mới sẽ ghi đè mục cũ. Caption tối đa 1024 ký tự.
 
 **Commands - Copy hàng loạt (👑 admin, gõ trong nhóm/kênh đích):**
 /copyall [thời gian] [id nguồn] — Copy lịch sử từ nhóm/kênh nguồn vào **chat đang gõ lệnh**. Thời gian: \`24h\`, \`7d\`, \`2w\` hoặc ngày \`YYYY-MM-DD\` (UTC 00:00). Một tham số là ID (số), một tham số là mốc thời gian (thứ tự tùy ý).
@@ -2034,16 +1747,7 @@ Chỉ một ảnh hoặc một video (không gom album). File, voice, sticker kh
 **Commands - Tỷ giá P2P (mọi người):**
 /okx — Liệt kê giá 10 thương nhân cột Mua OKX mốc 100 triệu, bỏ người đầu
 /binan — Liệt kê giá 10 thương nhân cột Mua Binance mốc 100 triệu, bỏ người đầu
-
-**Commands - Tỷ giá và thẻ (👑 admin):**
-/huilv set [nhóm khách] [nhóm báo giá] [@người hoặc id] ... — Chỉ gắn hỏi thẻ. Lưu user id, lúc tag lấy username hiện tại
-/huilv on [nhóm khách] — Bật giá OKX cho riêng nhóm đó
-/huilv pause [nhóm khách] — Tắt giá OKX của riêng nhóm đó. Hỏi thẻ vẫn chạy
-/huilv off [nhóm khách] — Gỡ nhóm khách
-/huilv list — Xem cấu hình
 /bybit — Liệt kê giá 10 thương nhân cột Mua Bybit mốc 100 triệu, bỏ người đầu
-Hỏi giá (汇率, 价格, 牌价, 多少, huilv): chỉ nhóm đã /huilv on mới gửi "1" rồi reply 汇率 = hàng 5 cột Mua OKX mốc 100 triệu + 230. Nhóm chưa bật thì bot im.
-Hỏi thẻ (卡, 银行卡, 要卡, 换卡, 卡号, ka): gửi "1", nhắn nhóm báo giá và tag. Câu có số tiền thì dòng dưới tin nhóm báo giá là số đó, ví dụ 31.000.000 vnd. Câu chứa từ tín hiệu (bình thường, bt, bth, bank bth, còn, vào, đánh vào, kể cả không dấu) thì reply 可以进. Câu có không, ko, đừng, khóa hoặc đổi thì hỏi thẻ mới. Thẻ mới được tách ngân hàng, số tài khoản, tên, rồi hỏi "thẻ đã test chưa a". Có rồi, test rồi, ok, được, hoặc từ tín hiệu 可以进 (bình thường, bt, bth, bank bth, còn, vào, đánh vào) thì mới gửi caption sang nhóm khách. Chưa, không, nhầm, sai thì xin thẻ khác. Tin thẻ không kèm tỷ giá. Hết 20 phút thì hủy.
 
 **Commands - Admin:**
 /admin @username - Thêm admin
@@ -2051,8 +1755,6 @@ Hỏi thẻ (卡, 银行卡, 要卡, 换卡, 卡号, ka): gửi "1", nhắn nhó
 /adremove user_id - Xóa admin
 
 **Commands - Khác:**
-/ai - AI chat theo chat (👑 /ai on|off|prompt|provider — mặc định tắt; xem mục AI phía trên)
-/cc - Claude Code pilot (admin Telegram nhóm này — không dùng admin bot cục bộ)
 /wf1bot|/wfbot - Đặt bot WF1 (admin nhóm)
 /wf1 - WF1 sửa TG không giây (admin nhóm)
 /wf1 + list Cộng/Trừ + /bdsd (có SĐT) - pha B WF4 (logic WF1+/bdsd; không bị WF2/WF4 hearing)
@@ -2069,7 +1771,6 @@ Hỏi thẻ (卡, 银行卡, 要卡, 换卡, 卡号, ka): gửi "1", nhắn nhó
 /id (reply) - Xem ID của user được reply
 /groups - Xem danh sách groups bot tham gia (admin only)
 /pic2 - Hướng dẫn Pic2 (admin, xem thêm mục Pic2 phía trên)
-/z - Lưu hoặc gửi lại 1 ảnh/video (admin, xem mục /z phía trên)
 /copyall - Copy lịch sử từ nguồn vào nhóm này (admin)
 /newcopy - Copy tin mới sau watermark (admin)
 /copylink|/dl - Copy post từ link t.me (admin)
@@ -2128,7 +1829,7 @@ Mỗi \`/pic2 on\` **thêm** rule mới trong nhóm (không ghi đè). Sau khi t
 /pic2 off -1001234567890 1
 /pic2 off all -1001234567890
 
-**Ghi chú:** Không tính sticker. Album nhiều ảnh: reply một lần vào album. Nhiều rule cùng user → rule **đầu tiên** trong list được dùng.
+**Ghi chú:** Không tính sticker. Album nhiều ảnh: reply một lần vào album. Nhiều rule cùng user → rule **đầu tiên** trong list được dùng. Caption có dấu cách, chữ x hoặc dấu chấm thì bot không tự reply.
 **Setforward:** cấu pic2 ở **nhóm đích** (group B), target = \`self\` hoặc \`me\` — bot tự reply sau khi copy ảnh sang.
       `.trim();
       
@@ -3677,7 +3378,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   }
 
   /**
-   * Quyền lệnh /wf* và /cc: theo đúng chat đang gõ lệnh.
+   * Quyền lệnh /wf*: theo đúng chat đang gõ lệnh.
    * - Không dùng adminUsers / PERMANENT_ADMIN (quyền cục bộ bot).
    * - Nhóm/kênh: chỉ admin hoặc chủ nhóm Telegram.
    * - DM: người đang chat với userbot (tin outgoing/self luôn OK).
@@ -5701,8 +5402,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       return false;
     }
 
-    if (Utils.shouldSkipPic2DueToCaption(message)) {
-      Utils.log(`⏭️ Pic2: bỏ qua ảnh caption "x"/"0" (chat ${chatId}, msg ${message.id})`);
+    if (Utils.shouldSkipPic2ReplyDueToCaption(message)) {
+      Utils.log(`⏭️ Pic2: bỏ qua ảnh caption dấu cách/x/dấu chấm/"0" (chat ${chatId}, msg ${message.id})`);
       return false;
     }
 
@@ -5883,11 +5584,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
     const albumKey = this.pic2AlbumDoneKey(entry.chatId, entry.groupedId);
     if (this.processedMessages.has(albumKey)) return;
-    if (photos.some((photo) => Utils.shouldSkipPic2DueToCaption(photo))) {
+    if (photos.some((photo) => Utils.shouldSkipPic2ReplyDueToCaption(photo))) {
       this.processedMessages.set(albumKey, Date.now());
       this.markPic2AlbumPhotosDone(entry.chatId, photos);
       Utils.log(
-        `⏭️ Pic2: bỏ qua album caption "x"/"0" (chat ${entry.chatId}, album ${String(entry.groupedId)})`
+        `⏭️ Pic2: bỏ qua album caption dấu cách/x/dấu chấm/"0" (chat ${entry.chatId}, album ${String(entry.groupedId)})`
       );
       return;
     }
@@ -6520,6 +6221,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return Boolean(arrival && latest && arrival < latest);
   }
 
+
   bumpPic5SourceEditArrival(chatId, messageId) {
     if (!this.pic5EditArrival) this.pic5EditArrival = new Map();
     const key = this.pic5SourceEditKey(chatId, messageId);
@@ -6527,6 +6229,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     this.pic5EditArrival.set(key, seq);
     return seq;
   }
+
 
   async stashPic5SourceEdit(chatId, message) {
     if (!this.processedMessages || !this.processedMessages.has(`pic5_${chatId}_${message.id}`)) return;
@@ -6543,6 +6246,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (!this.pic5PendingEdits) this.pic5PendingEdits = new Map();
     this.pic5PendingEdits.set(this.pic5SourceEditKey(chatId, message.id), message);
   }
+
 
   rememberPic5SourceEdit(chatId, messageId, info, amount) {
     if (!this.pic5EditedSource) this.pic5EditedSource = new Map();
@@ -6655,10 +6359,12 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
+
   picFwdBurstWindowSec() {
     const n = Number(process.env.PIC_FWD_BURST_WINDOW_SEC);
     return Number.isFinite(n) && n > 0 ? n : 45;
   }
+
 
   picFwdUnixDate(value) {
     if (value == null) return 0;
@@ -6668,16 +6374,19 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
   }
 
+
   rememberPicFwdSeen(kindKey, chatId, messageId) {
     if (messageId == null) return;
     this.processedMessages.set(`${kindKey}_${chatId}_${messageId}`, Date.now());
   }
+
 
   picFwdRulesNeedUsername(rules) {
     return (rules || []).some((rule) =>
       (rule.allowed || []).some((token) => String(token || '').trim().startsWith('@'))
     );
   }
+
 
   /** Username đã biết. User `min` của GramJS có thể thiếu username dù className là User. */
   picFwdSenderUsernameKnown(sender) {
@@ -6688,6 +6397,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (sender.className === 'User') return true;
     return Object.prototype.hasOwnProperty.call(sender, 'username');
   }
+
 
   async enrichPicFwdSender(sender, rules) {
     if (!sender || !this.picFwdRulesNeedUsername(rules)) return sender;
@@ -6703,6 +6413,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return sender;
   }
 
+
   async schedulePicFwdCatchUp(kindKey, chatId, message, opts = {}) {
     if (!Utils.hasPhoto(message)) return;
     if (!opts.fromBurstSweep && !opts.fromAlbumSweep) {
@@ -6713,6 +6424,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       this.schedulePicFwdAlbumSweep(kindKey, chatId, message);
     }
   }
+
 
   picFwdSourceAlreadySent(kindKey, chatId, messageId) {
     const kind = this.picKind(kindKey);
@@ -6764,6 +6476,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
+
   async withPicFwdBurstLock(key, fn) {
     if (!this.picFwdBurstLocks) this.picFwdBurstLocks = new Map();
     const prev = this.picFwdBurstLocks.get(key) || Promise.resolve();
@@ -6781,6 +6494,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       if (this.picFwdBurstLocks.get(key) === held) this.picFwdBurstLocks.delete(key);
     }
   }
+
 
   /** Ảnh gần tin vừa nhận. Forward liên tiếp thường chỉ báo tin cuối, lịch sử vẫn còn đủ. */
   async fetchPicFwdBurstPhotos(chatId, message) {
@@ -6818,6 +6532,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       .sort((a, b) => a.id - b.id);
   }
 
+
   async catchUpPicFwdBurst(kindKey, chatId, message, { olderOnly = true } = {}) {
     const photos = await this.fetchPicFwdBurstPhotos(chatId, message);
     const missed = photos.filter((m) => {
@@ -6844,6 +6559,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return { added, newest };
   }
 
+
   notePicFwdBurst(kindKey, chatId, message) {
     if (!this.picFwdBurstResweeps) this.picFwdBurstResweeps = new Map();
     const key = `${kindKey}_${chatId}`;
@@ -6856,6 +6572,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       this.loopPicFwdBurstResweep(kindKey, chatId, key);
     }
   }
+
 
   async loopPicFwdBurstResweep(kindKey, chatId, key) {
     const wait = Number(process.env.PIC_FWD_BURST_MS) || 2000;
@@ -6890,6 +6607,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       }
     }
   }
+
 
   /**
    * Album ảnh (đặc biệt từ 9 ảnh trở lên): Telegram thường không báo đủ từng tin mới,
@@ -6939,6 +6657,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     });
   }
 
+
   async checkPicFwdMessage(kindKey, message, opts = {}) {
     const kind = this.picKind(kindKey);
     try {
@@ -6977,11 +6696,17 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       const rule = rules.find((r) =>
         (r.allowed || []).some((token) => Utils.isTargetUser(sender, token, me))
       );
+
       if (!rule) {
         // Rule @username mà chưa biết username thì chưa kết luận: đừng nhớ đã xử lý, nhưng vẫn quét lại.
         const undecided =
           this.picFwdRulesNeedUsername(rules) && !this.picFwdSenderUsernameKnown(sender);
         if (!undecided) {
+          if (kindKey === 'pic5') {
+            Utils.log(
+              `⏭️ Pic5: bỏ qua ${chatId}/${message.id} sender ${Utils.normalizeUserId(sender.id)} không nằm trong allowed`
+            );
+          }
           this.rememberPicFwdSeen(kindKey, chatId, message.id);
           return;
         }
@@ -7028,6 +6753,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       Utils.log(`❌ Lỗi ${kind.cmd}: ${error.message}`);
     }
   }
+
 
   async forwardPicFwdPhoto(kindKey, message, chatId, rule) {
     const kind = this.picKind(kindKey);
@@ -7112,6 +6838,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           `🏦 ${kind.label}: VietQR stk=${Utils.maskAccount(seedInfo.account || '')} nh=${seedInfo.bank || '-'} ` +
             `tiền=${seedInfo.amount || '-'} note=${seedInfo.remark || '-'} ← ${chatId}/${message.id}`
         );
+        if (kindKey === 'pic5' && !String(seedInfo.name || '').trim()) {
+          Utils.log(`⚡ Pic5: không đọc được tên → vẫn gửi QR ${chatId}/${message.id}`);
+        }
       } else {
         // Lỗi tạo QR → gửi ảnh gốc như pic3
         Utils.log(
@@ -7230,6 +6959,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
+
   async forwardPicFwdText(kindKey, message, chatId, rule) {
     const kind = this.picKind(kindKey);
     const text = String(message.message || message.text || '').trim();
@@ -7256,7 +6986,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       if (parsed) {
         const seedInfo = {
           account: parsed.accountNumber,
-          name: parsed.accountName,
+          name: parsed.accountName || null,
           bank: parsed.bankName,
           bin: parsed.bankCode,
           amount: parsed.amount > 0 ? parsed.amount : null,
@@ -7588,12 +7318,14 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
+
   forgetPic5WithdrawnDest(destGroupId, destMessageId) {
     if (!this.pic5WithdrawnDest) return;
     for (const gid of Utils.getAlternateGroupIds(destGroupId)) {
       this.pic5WithdrawnDest.delete(`${gid}:${Number(destMessageId)}`);
     }
   }
+
 
   wasPic5DestWithdrawn(chatId, destGroupId, messageId) {
     if (!this.pic5WithdrawnDest) return false;
@@ -7611,6 +7343,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
     return destIds.some((gid) => (this.pic5WithdrawnDest.get(`${gid}:${id}`) || 0) > now);
   }
+
 
   /** QR nhóm B đã bị bot xoá: giữ #N và đổi sang tin mới khi gửi lại được. */
   retargetPic5Dest(found, record, newId) {
@@ -7636,6 +7369,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     Utils.saveSettings(this.settings);
     Utils.savePicLinks(this.picLinks);
   }
+
 
   findPic5Forwarded(chatId, sourceMessageId) {
     const rules = Utils.getPicFwdRulesForGroup(this.settings, 'pic5Settings', chatId).filter(
@@ -7946,11 +7680,12 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
   }
 
+
   async handlePicFwdEditedMessage(event) {
     const message = event?.message;
     if (!message) return;
-    await this.syncPic5EditedSource(message);
     await this.notePicFwdOwnSeqMessage(message, { edited: true });
+    await this.syncPic5EditedSource(message);
     if (!this.picFwdPending.size) return;
     const chatId = Utils.getMessageChatId(message);
     if (!chatId) return;
@@ -8050,6 +7785,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (rule.destGroupId) this.notePicFwdPinSend(rule.destGroupId);
   }
 
+
   async checkPicFwdLateAmountText(message) {
     if (!this.picFwdPending.size || Utils.hasPhoto(message)) return false;
     const text = String(message.message || message.text || '').trim();
@@ -8092,21 +7828,14 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             const fromDest = inChat(rule.destGroupId)
               ? Utils.releasePicFwdSeq(
                   rule,
-                  (e) =>
-                    !e.manual &&
-                    ids.has(Number(e.destMessageId)) &&
-                    !withdrawnIds.has(Number(e.destMessageId))
+                  (e) => !e.manual && ids.has(Number(e.destMessageId)) && !withdrawnIds.has(Number(e.destMessageId))
                 )
               : null;
             const fromManual = fromDest
               ? null
               : Utils.releasePicFwdSeq(
                   rule,
-                  (e) =>
-                    e.manual &&
-                    inChat(e.groupId) &&
-                    ids.has(Number(e.messageId)) &&
-                    !withdrawnIds.has(Number(e.messageId))
+                  (e) => e.manual && inChat(e.groupId) && ids.has(Number(e.messageId))
                 );
             const fromSource = fromDest || fromManual
               ? null
@@ -8144,6 +7873,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     if (changed) Utils.saveSettings(this.settings);
     if (linksChanged) Utils.savePicLinks(this.picLinks);
   }
+
 
   markPicFwdOutbound(destGroupId) {
     const until = Date.now() + 10000;
@@ -8663,479 +8393,6 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     for (const gid of groups) this.schedulePicFwdPinUpdate(gid);
   }
 
-  rateChatId(message) {
-    if (!message || message.chatId == null) return Utils.getMessageChatId(message);
-    return String(message.chatId);
-  }
-
-  customerRecord(chatId) {
-    const customers = this.settings.rateDesk?.customers;
-    if (!customers) return null;
-    const key = String(chatId);
-    if (customers[key]) return { key, record: customers[key] };
-    return null;
-  }
-
-  clearRatePending(customerKey) {
-    const pending = this.ratePending.get(customerKey);
-    if (!pending) return;
-    if (pending.timer) clearTimeout(pending.timer);
-    this.ratePending.delete(customerKey);
-  }
-
-  armRatePending(customerKey) {
-    const pending = this.ratePending.get(customerKey);
-    if (!pending) return;
-    if (pending.timer) clearTimeout(pending.timer);
-    pending.expiresAt = Date.now() + this.rateWaitMs;
-    pending.timer = setTimeout(() => {
-      if (this.ratePending.get(customerKey) !== pending) return;
-      this.ratePending.delete(customerKey);
-      Utils.log(`⏱️ Hủy hỏi thẻ nhóm ${customerKey} sau 20 phút`);
-    }, this.rateWaitMs);
-  }
-
-  findOpenRatePending(deskChatId, replyToId, message, messageText) {
-    const deskKey = String(deskChatId);
-    const now = Date.now();
-    const active = [];
-    for (const [customerKey, pending] of this.ratePending.entries()) {
-      if (!pending || String(pending.deskGroupId) !== deskKey) continue;
-      if (now > pending.expiresAt) {
-        this.clearRatePending(customerKey);
-        Utils.log(`⏱️ Bỏ trả lời muộn cho nhóm ${customerKey}`);
-        continue;
-      }
-      active.push({ customerKey, pending });
-    }
-    if (!active.length) return null;
-
-    const newest = (list) => list.reduce((best, hit) => {
-      if (!best || (hit.pending.updatedAt || 0) >= (best.pending.updatedAt || 0)) return hit;
-      return best;
-    }, null);
-
-    if (replyToId != null) {
-      const replyKey = String(replyToId);
-      const byReply = active.find((hit) => String(hit.pending.promptMessageId) === replyKey);
-      const statusPhrase = Utils.classifyCardReply(messageText);
-      const phraseWhileWaitingCard = byReply
-        && byReply.pending.stage === 'card'
-        && statusPhrase
-        && !Utils.hasPhoto(message);
-      if (byReply && !phraseWhileWaitingCard) return byReply;
-    }
-
-    const verdict = Utils.classifyCardReply(messageText);
-    if (verdict) {
-      const statusHit = newest(active.filter((hit) => hit.pending.stage === 'status'));
-      if (statusHit) return statusHit;
-    }
-
-    const testHit = newest(active.filter((hit) => hit.pending.stage === 'tested'));
-    if (testHit && Utils.classifyTestReply(messageText)) return testHit;
-
-    const cardHit = newest(active.filter((hit) => hit.pending.stage === 'card'));
-    if (cardHit && Utils.rateReplyHasContent(message, messageText) && !verdict) {
-      return cardHit;
-    }
-    if (Utils.hasPhoto(message) || Utils.looksLikeCardText(messageText)) {
-      return newest(active);
-    }
-    return null;
-  }
-
-  async getHuilvText() {
-    const now = Date.now();
-    if (this.okxRateCache && now - this.okxRateCache.at < 20000 && this.okxRateCache.text) {
-      return this.okxRateCache.text;
-    }
-    const desk = this.settings.rateDesk || {};
-    const text = await Utils.fetchOkxHuilv({
-      amount: desk.amount,
-      row: desk.row,
-      markup: desk.markup,
-    });
-    if (text !== Utils.RATE_UNAVAILABLE) {
-      this.okxRateCache = { at: now, text };
-    }
-    return text;
-  }
-
-  async replyHuilv(customerGroupId, askMessageId) {
-    const text = await this.getHuilvText();
-    await this.sendReply(customerGroupId, askMessageId, text);
-    Utils.log(`💱 Đã báo ${text} cho nhóm ${customerGroupId}`);
-  }
-
-  mentionRecord(user) {
-    if (!user?.id || user.className === 'UserEmpty') return null;
-    return {
-      id: user.id.toString(),
-      accessHash: user.accessHash == null ? '' : user.accessHash.toString(),
-    };
-  }
-
-  mentionLabel(user) {
-    if (!user) return '';
-    const id = user.id != null ? user.id.toString() : '';
-    const name = user.username ? `@${user.username}` : (user.firstName || 'user');
-    return id ? `${name} (${id})` : name;
-  }
-
-  mentionsStoredSame(raw, record) {
-    return raw
-      && typeof raw === 'object'
-      && String(raw.id) === record.id
-      && String(raw.accessHash || '') === String(record.accessHash || '');
-  }
-
-  async loadMentionUser(raw) {
-    const { Api } = require('telegram');
-    if (raw && typeof raw === 'object' && raw.id && raw.accessHash) {
-      try {
-        const result = await this.client.invoke(new Api.users.GetUsers({
-          id: [new Api.InputUser({
-            userId: BigInt(raw.id),
-            accessHash: BigInt(raw.accessHash),
-          })],
-        }));
-        const user = Array.isArray(result) ? result[0] : null;
-        if (user && user.className !== 'UserEmpty' && user.id) return user;
-      } catch (error) {
-        Utils.log(`⚠️ GetUsers ${raw.id}: ${error.message}`);
-      }
-    }
-    const token = typeof raw === 'object' ? String(raw.id || '') : String(raw || '').trim();
-    if (token.startsWith('@') || /^[A-Za-z]/.test(token)) {
-      return this.client.getEntity(token.replace(/^@/, ''));
-    }
-    if (/^\d+$/.test(token)) return this.client.getEntity(parseInt(token, 10));
-    throw new Error('không nhận dạng được');
-  }
-
-  async prepareDeskMentions(deskId) {
-    const desk = this.settings.rateDesk?.desks?.[deskId];
-    const mentions = desk?.mentions || [];
-    const users = [];
-    const stored = [];
-    let changed = false;
-    for (const raw of mentions) {
-      try {
-        const user = await this.loadMentionUser(raw);
-        const record = this.mentionRecord(user);
-        if (!record?.id || !record.accessHash) throw new Error('thiếu id');
-        users.push(user);
-        stored.push(record);
-        if (!this.mentionsStoredSame(raw, record)) changed = true;
-      } catch (error) {
-        const label = raw && typeof raw === 'object' ? raw.id : raw;
-        Utils.log(`⚠️ Không lấy được user ${label}: ${error.message}`);
-        stored.push(raw);
-      }
-    }
-    if (changed && desk) {
-      desk.mentions = stored;
-      Utils.saveSettings(this.settings);
-    }
-    return users;
-  }
-
-  async buildRateDeskAsk(users, amountLine) {
-    const { Api } = require('telegram');
-    let text = 'A ơi thẻ còn bình thường không a';
-    const entities = [];
-    for (const user of users || []) {
-      try {
-        const username = user?.username ? String(user.username) : '';
-        const label = username ? `@${username}` : (user?.firstName || 'user');
-        const offset = text.length + 1;
-        text += ` ${label}`;
-        if (username) {
-          entities.push(new Api.MessageEntityMention({ offset, length: label.length }));
-        } else {
-          entities.push(new Api.InputMessageEntityMentionName({
-            offset,
-            length: label.length,
-            userId: await this.client.getInputEntity(user),
-          }));
-        }
-      } catch (error) {
-        Utils.log(`⚠️ Không tag được ${user?.id}: ${error.message}`);
-      }
-    }
-    if (amountLine) text += `\n${amountLine}`;
-    return { text, entities };
-  }
-
-  async sendRateDeskPrompt(deskGroupId, text, entities, replyTo) {
-    const payload = { message: text };
-    if (entities && entities.length) payload.formattingEntities = entities;
-    if (replyTo != null) payload.replyTo = replyTo;
-    try {
-      return await this.client.sendMessage(deskGroupId, payload);
-    } catch (error) {
-      Utils.log(`⚠️ Gửi hỏi thẻ kèm tag lỗi, gửi lại không tag: ${error.message}`);
-      const plain = { message: text };
-      if (replyTo != null) plain.replyTo = replyTo;
-      return await this.client.sendMessage(deskGroupId, plain);
-    }
-  }
-
-  async handleRateDeskMessage(message, messageText) {
-    try {
-      if (!message) return false;
-      if (message.out) {
-        const own = (messageText || '').trim();
-        const replied = message.replyTo?.replyToMsgId || message.replyToMsgId;
-        if (!replied && own === '1') return true;
-        if (own.startsWith('A ơi thẻ còn bình thường không a')) return true;
-        if (own === 'Thế a gửi thẻ mới cho e' || own === 'còn thẻ nào không a') return true;
-        if (own === 'thẻ đã test chưa a') return true;
-        if (own.startsWith('Không đọc được thẻ')) return true;
-        if (own.startsWith('可以进')) return true;
-        return false;
-      }
-      const chatId = this.rateChatId(message);
-      if (!chatId) return false;
-
-      const replyToId = message.replyTo?.replyToMsgId ?? message.replyToMsgId;
-      const pendingHit = this.findOpenRatePending(chatId, replyToId, message, messageText || '');
-      if (pendingHit) {
-        await this.consumeRatePendingReply(pendingHit, message, messageText || '');
-        return true;
-      }
-
-      const customer = this.customerRecord(chatId);
-      if (!customer) return false;
-      const kind = Utils.detectRateAsk(messageText || '');
-      if (!kind) return false;
-      await this.startRateAsk(customer, message, kind);
-      return true;
-    } catch (error) {
-      Utils.log(`❌ Luồng tỷ giá lỗi: ${error.message}`);
-      return false;
-    }
-  }
-
-  priceQuotesEnabled(customer) {
-    return customer?.record?.priceEnabled === true;
-  }
-
-  async startRateAsk(customer, message, kind) {
-    const customerGroupId = customer.key;
-    const priceOn = this.priceQuotesEnabled(customer);
-    if (kind === 'price' && !priceOn) {
-      Utils.log(`⏭️ Bỏ câu hỏi giá nhóm ${customerGroupId} vì nhóm này chưa /huilv on`);
-      return;
-    }
-
-    await this.client.sendMessage(customerGroupId, { message: '1' });
-    Utils.log(`👀 Đã gửi 1 vào nhóm khách ${customerGroupId} (${kind})`);
-
-    if (kind === 'price' || kind === 'both') {
-      if (priceOn) await this.replyHuilv(customerGroupId, message.id);
-      if (kind === 'price') return;
-    }
-
-    const deskGroupId = String(customer.record.deskGroupId || '');
-    const mentions = this.settings.rateDesk?.desks?.[deskGroupId]?.mentions || [];
-    if (!deskGroupId || !mentions.length) {
-      Utils.log(`❌ Nhóm ${customerGroupId} chưa có nhóm báo giá hoặc người tag`);
-      return;
-    }
-
-    this.clearRatePending(customerGroupId);
-    const amountLine = Utils.extractAskAmount(message.message || message.text || '');
-    const taggedUsers = await this.prepareDeskMentions(deskGroupId);
-    const ask = await this.buildRateDeskAsk(taggedUsers, amountLine);
-    const sent = await this.sendRateDeskPrompt(deskGroupId, ask.text, ask.entities);
-    const promptId = sent?.id;
-    if (promptId == null) {
-      Utils.log('❌ Không lấy được id tin hỏi thẻ');
-      return;
-    }
-    this.ratePending.set(customerGroupId, {
-      customerGroupId,
-      deskGroupId,
-      askMessageId: message.id,
-      promptMessageId: promptId,
-      stage: 'status',
-      updatedAt: Date.now(),
-      expiresAt: Date.now() + this.rateWaitMs,
-      timer: null,
-    });
-    this.armRatePending(customerGroupId);
-    Utils.log(`🃏 Đã hỏi thẻ nhóm ${deskGroupId} cho khách ${customerGroupId}, tin ${promptId}`);
-  }
-
-  async consumeRatePendingReply(hit, message, messageText) {
-    const { customerKey, pending } = hit;
-    if (pending.stage === 'status') {
-      const verdict = Utils.classifyCardReply(messageText);
-      if (!verdict && (Utils.hasPhoto(message) || Utils.looksLikeCardText(messageText))) {
-        const pasted = await this.extractCardWithOpenAI(message, messageText);
-        if (pasted) {
-          await this.holdCardForTest(hit, message, pasted);
-          return;
-        }
-      }
-      if (!verdict) return;
-      if (verdict === 'ok') {
-        this.clearRatePending(customerKey);
-        await this.sendReply(pending.customerGroupId, pending.askMessageId, '可以进');
-        Utils.log(`✅ Đã báo 可以进 cho nhóm ${pending.customerGroupId}`);
-        return;
-      }
-      const prompt = verdict === 'locked'
-        ? 'còn thẻ nào không a'
-        : 'Thế a gửi thẻ mới cho e';
-      const sent = await this.sendRateDeskPrompt(pending.deskGroupId, prompt, null);
-      if (sent?.id == null) {
-        Utils.log('❌ Không lấy được id tin xin thẻ mới');
-        return;
-      }
-      pending.stage = 'card';
-      pending.promptMessageId = sent.id;
-      pending.updatedAt = Date.now();
-      this.armRatePending(customerKey);
-      Utils.log(`🃏 Nhóm ${pending.deskGroupId} trả ${verdict}, chờ thẻ mới tin ${sent.id}`);
-      return;
-    }
-
-    if (pending.stage === 'tested') {
-      const answer = Utils.classifyTestReply(messageText);
-      if (Utils.hasPhoto(message) || Utils.looksLikeCardText(messageText)) {
-        const replacement = await this.extractCardWithOpenAI(message, messageText);
-        if (replacement) {
-          await this.holdCardForTest(hit, message, replacement);
-          return;
-        }
-      }
-      if (answer === 'yes') {
-        await this.deliverHeldCard(hit);
-        return;
-      }
-      if (answer === 'no') {
-        await this.askReplacementCard(hit);
-        return;
-      }
-      return;
-    }
-
-    if (!Utils.rateReplyHasContent(message, messageText)) return;
-    const parsed = await this.extractCardWithOpenAI(message, messageText);
-    if (!parsed) {
-      await this.client.sendMessage(pending.deskGroupId, {
-        message: 'Không đọc được thẻ, gửi lại giúp: ngân hàng, số tài khoản, tên',
-      });
-      Utils.log(`⚠️ Không tách được thẻ cho nhóm ${pending.customerGroupId}`);
-      return;
-    }
-    await this.holdCardForTest(hit, message, parsed);
-  }
-
-  async holdCardForTest(hit, message, info) {
-    const { customerKey, pending } = hit;
-    let image = null;
-    if (message?.media || Utils.hasPhoto(message)) {
-      try {
-        const buf = await this.client.downloadMedia(message, {});
-        image = Buffer.isBuffer(buf) && buf.length ? buf : null;
-      } catch (error) {
-        Utils.log(`⚠️ Không giữ được ảnh thẻ: ${error.message}`);
-      }
-      if (!image) {
-        await this.client.sendMessage(pending.deskGroupId, {
-          message: 'Không giữ được ảnh thẻ, gửi lại giúp',
-        });
-        return;
-      }
-    }
-    const sent = await this.sendRateDeskPrompt(pending.deskGroupId, 'thẻ đã test chưa a', null);
-    if (sent?.id == null) {
-      Utils.log('❌ Không lấy được id tin hỏi test thẻ');
-      return;
-    }
-    pending.heldCard = { info, image };
-    pending.stage = 'tested';
-    pending.promptMessageId = sent.id;
-    pending.updatedAt = Date.now();
-    this.armRatePending(customerKey);
-    Utils.log(`🧪 Giữ thẻ ${info.bank} ${info.account}, hỏi đã test chưa`);
-  }
-
-  async askReplacementCard(hit) {
-    const { customerKey, pending } = hit;
-    pending.heldCard = null;
-    const sent = await this.sendRateDeskPrompt(pending.deskGroupId, 'Thế a gửi thẻ mới cho e', null);
-    if (sent?.id == null) {
-      Utils.log('❌ Không lấy được id tin xin thẻ thay');
-      return;
-    }
-    pending.stage = 'card';
-    pending.promptMessageId = sent.id;
-    pending.updatedAt = Date.now();
-    this.armRatePending(customerKey);
-    Utils.log(`🃏 Thẻ chưa test hoặc gửi nhầm, chờ thẻ khác cho nhóm ${pending.customerGroupId}`);
-  }
-
-  async extractCardWithOpenAI(message, messageText) {
-    let imageBuffer = null;
-    let mime = 'image/jpeg';
-    if (message?.media || Utils.hasPhoto(message)) {
-      try {
-        const buf = await this.client.downloadMedia(message, {});
-        if (Buffer.isBuffer(buf) && buf.length) imageBuffer = buf;
-        const mediaMime = message?.media?.document?.mimeType;
-        if (mediaMime && String(mediaMime).startsWith('image/')) mime = mediaMime;
-      } catch (error) {
-        Utils.log(`⚠️ Không tải được ảnh thẻ: ${error.message}`);
-      }
-    }
-    return Utils.extractBankCardOpenAI({
-      apiKey: config.openaiApiKey,
-      model: config.openaiModel,
-      text: messageText,
-      imageBuffer,
-      mime,
-    });
-  }
-
-  async deliverHeldCard(hit) {
-    const held = hit.pending.heldCard;
-    if (!held?.info) return;
-    await this.deliverParsedCard(hit, held.image, held.info);
-  }
-
-  async deliverParsedCard(hit, image, info) {
-    const { customerKey, pending } = hit;
-    const caption = Utils.formatCardCaption(info);
-    try {
-      if (image) {
-        const { CustomFile } = require('telegram/client/uploads');
-        const file = new CustomFile('card.jpg', image.length, '', image);
-        await this.client.sendFile(pending.customerGroupId, {
-          file,
-          caption,
-          replyTo: pending.askMessageId,
-        });
-      } else {
-        await this.sendReply(pending.customerGroupId, pending.askMessageId, caption);
-      }
-    } catch (error) {
-      Utils.log(`❌ Không gửi được thẻ sang ${pending.customerGroupId}: ${error.message}`);
-      return;
-    }
-    const record = this.settings.rateDesk?.customers?.[customerKey];
-    if (record) {
-      record.lastCardSig = `stk:${info.account}`;
-      Utils.saveSettings(this.settings);
-    }
-    this.clearRatePending(customerKey);
-    Utils.log(`🃏 Đã gửi thẻ ${info.bank} ${info.account} cho nhóm ${pending.customerGroupId}`);
-  }
-
   async handleOkxCommand(chatId, messageId) {
     await this.replyP2pList(chatId, messageId, 'OKX', () => Utils.listOkxMerchants({
       amount: 100000000,
@@ -9168,173 +8425,6 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       Utils.log(`❌ /${exchange.toLowerCase()} lỗi: ${error.message}`);
       await this.sendReply(chatId, messageId, `Không lấy được giá ${exchange}.`);
     }
-  }
-
-  async handleHuilvCommand(args, chatId, messageId) {
-    Utils.ensureRateDesk(this.settings);
-    const action = (args[0] || '').toLowerCase();
-
-    if (!action || action === 'help') {
-      await this.sendReply(
-        chatId,
-        messageId,
-        '❗ /huilv set <id nhóm khách> <id nhóm báo giá> <@người hoặc id> ...\n/huilv on <id nhóm khách>\n/huilv pause <id nhóm khách>\n/huilv off <id nhóm khách>\n/huilv list'
-      );
-      return;
-    }
-
-    if (action === 'on' || action === 'pause') {
-      const customerId = args[1];
-      if (!customerId || !/^-?\d+$/.test(customerId)) {
-        await this.sendReply(
-          chatId,
-          messageId,
-          action === 'on'
-            ? '❗ /huilv on <id nhóm khách>'
-            : '❗ /huilv pause <id nhóm khách>'
-        );
-        return;
-      }
-      const rec = this.settings.rateDesk.customers[customerId];
-      if (!rec) {
-        await this.sendReply(chatId, messageId, '❗ Chưa gắn nhóm này. Dùng /huilv set trước.');
-        return;
-      }
-      rec.priceEnabled = action === 'on';
-      Utils.saveSettings(this.settings);
-      await this.sendReply(
-        chatId,
-        messageId,
-        action === 'on'
-          ? `✅ Đã bật giá OKX cho nhóm \`${customerId}\``
-          : `⏸ Đã tắt giá OKX của nhóm \`${customerId}\`. Hỏi thẻ vẫn chạy.`
-      );
-      Utils.log(`💱 Giá OKX nhóm ${customerId} ${action === 'on' ? 'BẬT' : 'TẮT'}`);
-      return;
-    }
-
-    if (action === 'list') {
-      const customers = this.settings.rateDesk.customers;
-      const desks = this.settings.rateDesk.desks;
-      const keys = Object.keys(customers);
-      if (!keys.length) {
-        await this.sendReply(chatId, messageId, '📋 Chưa gắn nhóm khách nào.');
-        return;
-      }
-      const columns = [
-        { title: '#', max: 3 },
-        { title: 'Nhóm khách', max: 22 },
-        { title: 'Nhóm báo giá (thẻ)', max: 22 },
-        { title: 'Giá OKX', max: 7 },
-        { title: 'Tag', max: 18 },
-        { title: 'User / ID', max: 50 },
-      ];
-      const rows = [];
-      let n = 0;
-      for (const customerId of keys) {
-        const rec = customers[customerId];
-        const deskId = rec.deskGroupId;
-        const tagged = await this.prepareDeskMentions(deskId);
-        const refs = tagged.length ? tagged : this.settings.rateDesk?.desks?.[deskId]?.mentions || [];
-        const users = await this.userCells(refs);
-        n += 1;
-        rows.push([
-          n,
-          await this.groupCell(customerId),
-          await this.groupCell(deskId),
-          rec.priceEnabled === true ? 'BẬT' : 'TẮT',
-          refs.length ? users.names : '(không tag)',
-          refs.length ? users.contacts : '',
-        ]);
-      }
-      const messages = Utils.buildTableMessages({ title: '📋 Hỏi thẻ và giá OKX', columns, rows });
-      await this.sendHtmlMessages(chatId, messageId, messages);
-      return;
-    }
-
-    if (action === 'off') {
-      const customerId = args[1];
-      if (!customerId || !/^-?\d+$/.test(customerId)) {
-        await this.sendReply(chatId, messageId, '❗ /huilv off <id nhóm khách>');
-        return;
-      }
-      if (!this.settings.rateDesk.customers[customerId]) {
-        await this.sendReply(chatId, messageId, '❗ Không thấy nhóm khách này');
-        return;
-      }
-      const deskId = this.settings.rateDesk.customers[customerId].deskGroupId;
-      delete this.settings.rateDesk.customers[customerId];
-      this.clearRatePending(customerId);
-      const stillUsed = Object.values(this.settings.rateDesk.customers).some(
-        (rec) => rec && String(rec.deskGroupId) === String(deskId)
-      );
-      if (!stillUsed && deskId) delete this.settings.rateDesk.desks[deskId];
-      Utils.saveSettings(this.settings);
-      await this.sendReply(chatId, messageId, `✅ Đã gỡ nhóm khách \`${customerId}\``);
-      return;
-    }
-
-    if (action !== 'set') {
-      await this.sendReply(
-        chatId,
-        messageId,
-        '❗ /huilv set <id nhóm khách> <id nhóm báo giá> <@người hoặc id> ...'
-      );
-      return;
-    }
-
-    const customerId = args[1];
-    const deskId = args[2];
-    const mentions = args.slice(3);
-    if (!customerId || !deskId || !/^-?\d+$/.test(customerId) || !/^-?\d+$/.test(deskId)) {
-      await this.sendReply(
-        chatId,
-        messageId,
-        '❗ /huilv set <id nhóm khách> <id nhóm báo giá> <@người hoặc id> ...'
-      );
-      return;
-    }
-    const stored = [];
-    const labels = [];
-    const missing = [];
-    for (const raw of mentions) {
-      const token = String(raw || '').trim();
-      const usernameOk = /^@?[A-Za-z][A-Za-z0-9_]{4,31}$/.test(token);
-      const idOk = /^\d+$/.test(token);
-      if (!usernameOk && !idOk) continue;
-      try {
-        const user = await this.loadMentionUser(token);
-        const record = this.mentionRecord(user);
-        if (!record?.id || !record.accessHash) throw new Error('thiếu id');
-        stored.push(record);
-        labels.push(this.mentionLabel(user));
-      } catch (error) {
-        missing.push(token);
-        Utils.log(`⚠️ /huilv set không thấy ${token}: ${error.message}`);
-      }
-    }
-    if (!stored.length || missing.length) {
-      const why = missing.length
-        ? `Không tìm thấy: ${missing.join(', ')}`
-        : 'Cần ít nhất một @username hoặc user id để tag';
-      await this.sendReply(chatId, messageId, `❗ ${why}`);
-      return;
-    }
-    if (!this.settings.rateDesk.desks[deskId]) this.settings.rateDesk.desks[deskId] = {};
-    this.settings.rateDesk.desks[deskId].mentions = stored;
-    const previous = this.settings.rateDesk.customers[customerId] || {};
-    this.settings.rateDesk.customers[customerId] = {
-      ...previous,
-      deskGroupId: deskId,
-      priceEnabled: previous.priceEnabled === true,
-    };
-    Utils.saveSettings(this.settings);
-    await this.sendReply(
-      chatId,
-      messageId,
-      `✅ Đã gắn hỏi thẻ: nhóm khách \`${customerId}\` → \`${deskId}\`\nTag: ${labels.join(', ')}\nGiá OKX nhóm này: ${previous.priceEnabled === true ? 'BẬT' : 'TẮT'}. Bật bằng /huilv on ${customerId}`
-    );
-    Utils.log(`💱 /huilv set khách ${customerId} → ${deskId} tag ${labels.join(', ')}`);
   }
 
   // ——— AI chat (per-chat, mặc định tắt) + Control API helpers ———
@@ -9375,308 +8465,6 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       this.aiHistory.clear(groupId);
     }
     return this.getAiChatState(groupId);
-  }
-
-  async handleAiCommand(args, chatId, messageId) {
-    const setup = Ai.describeAiSetup(this.settings);
-
-    if (!args.length) {
-      const state = this.getAiChatState(chatId);
-      await this.sendReply(
-        chatId,
-        messageId,
-        [
-          `🧠 AI chat (chat này): ${state.enabled ? '🟢 BẬT' : '🔴 TẮT'}`,
-          `Provider: ${setup.label}/${setup.model} (${setup.configured ? 'có key' : 'chưa key'})`,
-          state.prompt ? `Prompt riêng: có (${state.prompt.length} ký tự)` : 'Prompt riêng: không',
-          '',
-          'Dùng: /ai on | /ai off | /ai prompt ... | /ai provider openai|claude|grok',
-          'Mặc định TẮT — chỉ chat đã /ai on mới được AI trả lời.',
-        ].join('\n')
-      );
-      return;
-    }
-
-    const action = String(args[0] || '').toLowerCase();
-
-    if (action === 'on' || action === 'off') {
-      let targetChat = String(chatId);
-      if (args[1] && /^-?\d+$/.test(String(args[1]))) {
-        targetChat = String(args[1]);
-      }
-      if (action === 'on' && !setup.configured) {
-        await this.sendReply(
-          chatId,
-          messageId,
-          `❌ Chưa có API key cho ${setup.label}. Đặt key trong .env rồi restart bot.`
-        );
-        return;
-      }
-      const state = this.setAiChatState(targetChat, { enabled: action === 'on' });
-      const same = targetChat === String(chatId);
-      await this.sendReply(
-        chatId,
-        messageId,
-        action === 'on'
-          ? `✅ Đã BẬT AI chat cho ${same ? 'chat này' : `\`${targetChat}\``}`
-          : `❌ Đã TẮT AI chat cho ${same ? 'chat này' : `\`${targetChat}\``}`
-      );
-      Utils.log(`🧠 /ai ${action} chat ${targetChat} → enabled=${state.enabled}`);
-      return;
-    }
-
-    if (action === 'prompt') {
-      const rest = args.slice(1).join(' ').trim();
-      if (!rest) {
-        const state = this.getAiChatState(chatId);
-        await this.sendReply(
-          chatId,
-          messageId,
-          state.prompt
-            ? `🧠 Prompt chat này:\n${state.prompt}`
-            : '🧠 Chưa có prompt riêng. Dùng: /ai prompt [nội dung] hoặc /ai prompt clear'
-        );
-        return;
-      }
-      if (rest.toLowerCase() === 'clear' || rest.toLowerCase() === 'off') {
-        this.setAiChatState(chatId, { prompt: null });
-        await this.sendReply(chatId, messageId, '✅ Đã xóa prompt riêng của chat này');
-        return;
-      }
-      this.setAiChatState(chatId, { prompt: rest });
-      await this.sendReply(chatId, messageId, '✅ Đã lưu prompt riêng cho chat này');
-      return;
-    }
-
-    if (action === 'clear' || action === 'reset') {
-      this.aiHistory.clear(chatId);
-      await this.sendReply(chatId, messageId, '✅ Đã xóa lịch sử hội thoại AI (RAM) của chat này');
-      return;
-    }
-
-    if (action === 'provider') {
-      const provider = Ai.normalizeProvider(args[1]);
-      if (!provider) {
-        await this.sendReply(
-          chatId,
-          messageId,
-          '❗ Dùng: /ai provider openai | claude | grok'
-        );
-        return;
-      }
-      this.settings.aiProvider = provider;
-      Utils.saveSettings(this.settings);
-      const next = Ai.describeAiSetup(this.settings);
-      await this.sendReply(
-        chatId,
-        messageId,
-        `✅ Provider → ${next.label}/${next.model} (${next.configured ? 'có key' : '⚠️ chưa key'})`
-      );
-      return;
-    }
-
-    if (action === 'model') {
-      const model = args.slice(1).join(' ').trim();
-      if (!model) {
-        await this.sendReply(chatId, messageId, '❗ Dùng: /ai model [tên-model]');
-        return;
-      }
-      if (model.toLowerCase() === 'clear' || model.toLowerCase() === 'default') {
-        this.settings.aiModel = null;
-      } else {
-        this.settings.aiModel = model;
-      }
-      Utils.saveSettings(this.settings);
-      const next = Ai.describeAiSetup(this.settings);
-      await this.sendReply(chatId, messageId, `✅ Model → ${next.model}`);
-      return;
-    }
-
-    await this.sendReply(
-      chatId,
-      messageId,
-      '❗ /ai | /ai on|off [chatId] | /ai prompt ... | /ai clear | /ai provider ... | /ai model ...'
-    );
-  }
-
-  getClaudeCodePilotState(chatId) {
-    const gs = this.getGroupSettings(chatId);
-    const setup = ClaudeCode.describeSetup();
-    return {
-      enabled: gs.claudeCodePilot === true,
-      setup,
-    };
-  }
-
-  setClaudeCodePilot(chatId, enabled) {
-    const groupId = String(chatId);
-    if (!this.settings.groupSettings) this.settings.groupSettings = {};
-    const current = this.settings.groupSettings[groupId] || { replyEnabled: false };
-    const next = { ...current, claudeCodePilot: enabled === true };
-    if (!enabled) delete next.claudeCodePilot;
-    this.settings.groupSettings[groupId] = next;
-    Utils.saveSettings(this.settings);
-    return this.getClaudeCodePilotState(groupId);
-  }
-
-  async handleClaudeCodeCommand(args, chatId, messageId) {
-    const setup = ClaudeCode.describeSetup();
-    const state = this.getClaudeCodePilotState(chatId);
-
-    if (!args.length) {
-      await this.sendReply(
-        chatId,
-        messageId,
-        [
-          `🦞 Claude Code pilot (chat này): ${state.enabled ? '🟢 BẬT' : '🔴 TẮT'}`,
-          `Binary: ${setup.binaryOk ? setup.bin : '⚠️ chưa tìm thấy claude'}`,
-          `Timeout: ${Math.round(setup.timeoutMs / 1000)}s`,
-          '',
-          'Trên iPhone: nhắn Telegram với userbot này (DM admin).',
-          '/cc on — bật: tin tiếp theo chỉ cần nhắn thường (không cần /cc)',
-          '/cc off — tắt',
-          '/cc <yêu cầu> — hỏi một lần khi chưa bật mode',
-          '',
-          'App Claude trên iPhone không gắn trực tiếp session VPS — dùng Telegram.',
-          'VPS cần: claude auth login (một lần).',
-        ].join('\n')
-      );
-      return;
-    }
-
-    const action = String(args[0] || '').toLowerCase();
-    if (action === 'on' || action === 'off') {
-      if (action === 'on' && !setup.enabled) {
-        await this.sendReply(chatId, messageId, '❌ Claude Code pilot bị tắt (CLAUDE_CODE_ENABLED=0)');
-        return;
-      }
-      this.setClaudeCodePilot(chatId, action === 'on');
-      await this.sendReply(
-        chatId,
-        messageId,
-        action === 'on'
-          ? '✅ Đã BẬT Claude Code pilot cho chat này.\nTừ giờ chỉ cần nhắn bình thường — không cần /cc.\nGõ /cc off để tắt.'
-          : '❌ Đã TẮT Claude Code pilot cho chat này.\nTin thường không còn gửi tới Claude Code.'
-      );
-      Utils.log(`🦞 /cc ${action} chat ${chatId}`);
-      return;
-    }
-
-    if (action === 'status') {
-      await this.handleClaudeCodeCommand([], chatId, messageId);
-      return;
-    }
-
-    const prompt = args.join(' ').trim();
-    await this.runClaudeCodeAndReply(chatId, messageId, prompt, { continueSession: true });
-  }
-
-  async handleClaudeCodePilotMessage(message, messageText) {
-    const chatId = message.chatId;
-    const messageId = message.id;
-    await this.runClaudeCodeAndReply(chatId, messageId, messageText, {
-      continueSession: true,
-    });
-  }
-
-  async runClaudeCodeAndReply(chatId, messageId, prompt, { continueSession = true } = {}) {
-    const chatKey = String(chatId);
-    if (this.claudeCodeBusy || this.claudeCodeBusyChats.has(chatKey)) {
-      await this.sendReply(
-        chatId,
-        messageId,
-        '⏳ Claude Code đang xử lý tin trước — gửi lại sau.'
-      );
-      return;
-    }
-
-    this.claudeCodeBusy = true;
-    this.claudeCodeBusyChats.add(chatKey);
-    try {
-      await this.sendReply(chatId, messageId, '🦞 Đang nhờ Claude Code trên VPS…');
-      const result = await ClaudeCode.runPrompt({
-        prompt,
-        cwd: process.cwd(),
-        continueSession,
-      });
-      if (result.ok && result.text) {
-        const text =
-          result.text.length > 3500
-            ? `${result.text.slice(0, 3490)}\n…(cắt)`
-            : result.text;
-        await this.sendReply(chatId, messageId, text);
-        Utils.log(`🦞 Claude Code OK chat ${chatKey} (${result.text.length} chars)`);
-        return;
-      }
-      await this.sendReply(
-        chatId,
-        messageId,
-        `❌ Claude Code: ${result.error || 'không có output'}`
-      );
-      Utils.log(`🦞 Claude Code FAIL chat ${chatKey}: ${result.error}`);
-    } catch (err) {
-      await this.sendReply(chatId, messageId, `❌ Claude Code lỗi: ${err.message}`);
-      Utils.log(`🦞 Claude Code exception: ${err.message}`);
-    } finally {
-      this.claudeCodeBusy = false;
-      this.claudeCodeBusyChats.delete(chatKey);
-      // Tránh vòng lặp: tin outgoing (Saved Messages) của chính bot bị coi là lệnh mới
-      this.claudeCodeSuppressOutUntil.set(chatKey, Date.now() + 8000);
-    }
-  }
-
-  async handleAiChatMessage(message, messageText, groupSettings) {
-    const chatId = message.chatId;
-    const chatKey = String(chatId);
-    if (this.aiBusyChats.has(chatKey)) {
-      Utils.log(`⏳ AI đang trả lời chat ${chatKey}, bỏ qua tin mới`);
-      return;
-    }
-
-    const setup = Ai.describeAiSetup(this.settings);
-    if (!setup.configured) {
-      Utils.log(`⚠️ AI bật nhưng chưa có key (${setup.label}) — chat ${chatKey}`);
-      return;
-    }
-
-    this.aiBusyChats.add(chatKey);
-    try {
-      const history = this.aiHistory.get(chatKey);
-      const system =
-        (groupSettings && groupSettings.aiPrompt) ||
-        config.aiSystemPrompt;
-
-      const replyText = await Ai.chatCompletion({
-        settings: this.settings,
-        system,
-        messages: [...history, { role: 'user', content: messageText }],
-      });
-
-      this.aiHistory.push(chatKey, 'user', messageText);
-      this.aiHistory.push(chatKey, 'assistant', replyText);
-
-      const chunks = Utils.splitTelegramMessageChunks(replyText, 4000);
-      for (let i = 0; i < chunks.length; i++) {
-        await this.client.sendMessage(chatId, {
-          message: chunks[i],
-          ...(i === 0 ? { replyTo: message.id } : {}),
-        });
-      }
-      Utils.log(`🧠 AI đã reply chat ${chatKey} (${replyText.length} ký tự)`);
-    } catch (error) {
-      Utils.log(`❌ AI reply lỗi chat ${chatKey}: ${error.message}`);
-      try {
-        await this.sendReply(
-          chatId,
-          message.id,
-          `⚠️ AI lỗi: ${error.message}`.slice(0, 500)
-        );
-      } catch (_) {
-        /* ignore */
-      }
-    } finally {
-      this.aiBusyChats.delete(chatKey);
-    }
   }
 
   async listControlChats(limit = 100) {
@@ -9744,6 +8532,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       out: Boolean(m.out),
       text: m.message || m.text || '',
       senderId: m.senderId?.toString?.() || null,
+      hasPhoto: Utils.hasPhoto(m),
       myReactions: this.myReactionsFromMessage(m),
     }));
   }

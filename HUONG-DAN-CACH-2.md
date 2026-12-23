@@ -8,16 +8,12 @@ Worker của bạn đã có sẵn: **`replytz05` trên máy `srv2043869`**.
 
 ## A. Chuẩn bị một lần (trên VPS)
 
-1. Merge PR có tính năng Control API + `/ai`, rồi cập nhật code trên VPS.
-2. Mở file `.env` của bot, thêm (ví dụ):
+1. Cập nhật code trên VPS.
+2. Mở file `.env` của bot, thêm:
 
 ```bash
-AI_PROVIDER=claude
-ANTHROPIC_API_KEY=sk-ant-...
 CONTROL_API_TOKEN=dat-mot-chuoi-bi-mat-dai
 ```
-
-(Đổi sang Grok thì `AI_PROVIDER=grok` + `XAI_API_KEY=...`)
 
 3. Restart userbot. Khi chạy đúng sẽ thấy dòng kiểu:  
    `Control API lắng nghe http://127.0.0.1:3847`
@@ -33,7 +29,6 @@ CONTROL_API_TOKEN=dat-mot-chuoi-bi-mat-dai
 3. Chọn máy **`replytz05`** (hoặc tên tương tự trên `srv2043869`) — **không** chọn Cloud VM thông thường.
 4. Gõ việc cần làm, ví dụ:
    - `Liệt kê các chat, rồi gửi "xin chào" vào nhóm có ID ...`
-   - `Bật AI cho chat -100...`
    - `Đọc 20 tin gần nhất của chat ...`
 
 AI trên VPS sẽ dùng lệnh sẵn có:
@@ -42,26 +37,7 @@ AI trên VPS sẽ dùng lệnh sẵn có:
 node control-cli.js status
 node control-cli.js chats
 node control-cli.js send <chatId> nội dung
-node control-cli.js ai-on <chatId>
 ```
-
----
-
-## C. Bật AI tự trả lời trong một nhóm/DM
-
-Trong Telegram (bằng tài khoản admin), vào đúng chat đó gõ:
-
-```text
-/ai on
-```
-
-Tắt:
-
-```text
-/ai off
-```
-
-Hoặc bảo Cursor agent trên VPS: `bật AI cho chat <id>`.
 
 ---
 

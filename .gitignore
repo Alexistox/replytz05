@@ -7,9 +7,6 @@ yarn-error.log*
 # Runtime settings
 settings.json
 
-# Media đã lưu bằng /z
-z-media/
-
 # Process ID file
 bot.pid
 

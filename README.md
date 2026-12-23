@@ -1,24 +1,6 @@
 # Bank Transaction UserBot
 
-UserBot Telegram: phát hiện giao dịch ngân hàng, auto-forward, copy, và **AI chat theo từng nhóm/DM**.
-
-## AI chat (mặc định TẮT)
-
-Trong từng nhóm hoặc chat riêng (admin):
-
-```text
-/ai on          # bật AI trả lời chat này
-/ai off         # tắt
-/ai provider claude|grok|openai
-/ai prompt ...  # system prompt riêng
-
-# Claude Code cầm bot (từ iPhone qua Telegram — xem HUONG-DAN-CLAUDE-CODE-PILOT.md)
-/cc on          # bật: tin admin → Claude Code trên VPS
-/cc off
-/cc <yêu cầu>   # một lần
-```
-
-Cần key trong `.env`: `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `XAI_API_KEY` tùy `AI_PROVIDER`.
+UserBot Telegram: phát hiện giao dịch ngân hàng, auto-forward và copy.
 
 ## Control API (Cursor / Claude / Grok điều khiển)
 
@@ -28,13 +10,12 @@ Cần key trong `.env`: `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `XAI_API_KEY` t
 
 Hướng dẫn nontech: xem [`HUONG-DAN-CACH-2.md`](./HUONG-DAN-CACH-2.md).
 
-Tóm tắt: vào [cursor.com/agents](https://cursor.com/agents) → chọn **My Machines → replytz05** → nhờ AI gửi tin / bật AI. Trên VPS agent dùng:
+Tóm tắt: vào [cursor.com/agents](https://cursor.com/agents) → chọn **My Machines → replytz05** → nhờ AI gửi tin. Trên VPS agent dùng:
 
 ```bash
 node control-cli.js status
 node control-cli.js chats
 node control-cli.js send <chatId> xin chào
-node control-cli.js ai-on <chatId>
 ```
 
 ### Gọi HTTP trực tiếp (cùng VPS)
