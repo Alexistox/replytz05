@@ -80,6 +80,29 @@ class Utils {
     return false;
   }
 
+  /** STK cho /1 on [stk]: chỉ giữ chữ số, dài 4–32. */
+  static normalizeReplyStk(value) {
+    const digits = String(value || '').replace(/\D/g, '');
+    if (digits.length < 4 || digits.length > 32) return null;
+    return digits;
+  }
+
+  /**
+   * Tin có STK đã chọn cho /1.
+   * Khớp một cụm số đứng riêng, hoặc STK bị tách bởi khoảng trắng, dấu chấm, gạch.
+   * Không khớp khi STK chỉ là một phần của số dài hơn.
+   */
+  static messageHasReplyStk(messageText, stk) {
+    const want = Utils.normalizeReplyStk(stk);
+    if (!want || !messageText) return false;
+    const text = String(messageText);
+    const runs = text.match(/\d+/g) || [];
+    if (runs.includes(want)) return true;
+    const compact = text.replace(/(?<=\d)[\s.\-]+(?=\d)/g, '');
+    const compactRuns = compact.match(/\d+/g) || [];
+    return compactRuns.includes(want);
+  }
+
   // Parse command từ tin nhắn (bỏ @BotUsername sau lệnh — Telegram hay gửi /cal@bot on)
   static parseCommand(messageText) {
     if (!messageText || !messageText.startsWith('/')) return null;

@@ -84,7 +84,7 @@ module.exports = {
     copyPolicyEnabled: true, // /policy on|off — lọc QC/cờ bạc khi copy và setforward
     calAdminOnly: false, // khi true: chỉ admin mới gửi biểu thức được tính (cần /cal on admin)
     workflow: {}, // { wf1BotPeer, wf2BotPeer, wf3BotPeer, wfBotPeer? (legacy→wf1) }
-    groupSettings: {}, // Mỗi nhóm: { replyEnabled, aiEnabled?, aiPrompt?, claudeCodePilot? }
+    groupSettings: {}, // Mỗi nhóm: { replyEnabled, replyStk?, aiEnabled?, aiPrompt?, claudeCodePilot? }
     aiProvider: null, // override runtime: openai|claude|grok (null = dùng env)
     aiModel: null,
     pic2Settings: {},

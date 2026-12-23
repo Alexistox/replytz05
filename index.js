@@ -714,6 +714,16 @@ class BankTransactionUserbot {
             return;
           }
 
+          if (
+            groupSettings.replyStk &&
+            !Utils.messageHasReplyStk(messageText, groupSettings.replyStk)
+          ) {
+            Utils.log(
+              `⏭️ /1 chỉ reply STK ${groupSettings.replyStk} — tin không có STK này (${messageKey})`
+            );
+            return;
+          }
+
           // Cho phép reply cả tin nhắn từ chính mình nếu là tin nhắn giao dịch cộng
           await this.handleTransactionMessage(message, messageText);
           return;
@@ -1668,28 +1678,63 @@ class BankTransactionUserbot {
 
     if (args.length === 0) {
       const status = currentGroupSettings.replyEnabled ? 'BẬT' : 'TẮT';
-      await this.sendReply(chatId, messageId, `⚙️ Trạng thái reply cho nhóm này: ${status}\nDùng /1 on để bật, /1 off để tắt`);
+      const stkLine = currentGroupSettings.replyEnabled && currentGroupSettings.replyStk
+        ? `\nChỉ reply tin có STK ${currentGroupSettings.replyStk}`
+        : currentGroupSettings.replyEnabled
+          ? '\nReply mọi giao dịch cộng'
+          : '';
+      await this.sendReply(
+        chatId,
+        messageId,
+        `⚙️ Trạng thái reply cho nhóm này: ${status}${stkLine}\nDùng /1 on, /1 on [stk], hoặc /1 off`
+      );
       return;
     }
 
     const action = args[0].toLowerCase();
 
     if (action === 'on') {
-      this.settings.groupSettings[groupId] = { ...currentGroupSettings, replyEnabled: true };
+      let replyStk = null;
+      if (args.length > 1) {
+        const rawStk = args.slice(1).join('');
+        replyStk = /^[\d.\-\s]+$/.test(args.slice(1).join(' '))
+          ? Utils.normalizeReplyStk(rawStk)
+          : null;
+        if (!replyStk) {
+          await this.sendReply(
+            chatId,
+            messageId,
+            '❗ Sử dụng: /1 on hoặc /1 on [stk]\nSTK là dãy 4–32 chữ số, ví dụ /1 on 20918031'
+          );
+          return;
+        }
+      }
+      const next = { ...currentGroupSettings, replyEnabled: true };
+      if (replyStk) next.replyStk = replyStk;
+      else delete next.replyStk;
+      this.settings.groupSettings[groupId] = next;
       Utils.saveSettings(this.settings);
-      Utils.log(`🟢 Chức năng reply đã BẬT cho group ${groupId}`);
+      Utils.log(
+        replyStk
+          ? `🟢 Chức năng reply đã BẬT cho group ${groupId}, chỉ STK ${replyStk}`
+          : `🟢 Chức năng reply đã BẬT cho group ${groupId}`
+      );
       await this.sendReply(
         chatId,
         messageId,
-        '✅ Đã BẬT reply giao dịch cho nhóm này\n➕ Chỉ reply `1` cho giao dịch **cộng (+)**\n➖ Giao dịch **trừ (−)** không reply'
+        replyStk
+          ? `✅ Đã BẬT reply giao dịch cho nhóm này\nChỉ reply \`1\` khi tin có STK \`${replyStk}\`\n➕ Chỉ giao dịch **cộng (+)**\n➖ Giao dịch **trừ (−)** không reply\n/1 on để reply lại mọi giao dịch cộng`
+          : '✅ Đã BẬT reply giao dịch cho nhóm này\n➕ Chỉ reply `1` cho giao dịch **cộng (+)**\n➖ Giao dịch **trừ (−)** không reply\n/1 on [stk] để chỉ reply tin có STK đó'
       );
     } else if (action === 'off') {
-      this.settings.groupSettings[groupId] = { ...currentGroupSettings, replyEnabled: false };
+      const next = { ...currentGroupSettings, replyEnabled: false };
+      delete next.replyStk;
+      this.settings.groupSettings[groupId] = next;
       Utils.saveSettings(this.settings);
       Utils.log(`🔴 Chức năng reply đã TẮT cho group ${groupId}`);
       await this.sendReply(chatId, messageId, '❌ Đã TẮT chức năng reply giao dịch cho nhóm này');
     } else {
-      await this.sendReply(chatId, messageId, '❗ Sử dụng: /1 on hoặc /1 off');
+      await this.sendReply(chatId, messageId, '❗ Sử dụng: /1 on, /1 on [stk], hoặc /1 off');
     }
   }
 
@@ -1785,7 +1830,11 @@ class BankTransactionUserbot {
   async handleStatusCommand(chatId, messageId) {
     const groupId = chatId.toString();
     const groupSettings = this.settings.groupSettings?.[groupId] || { replyEnabled: false };
-    const status = groupSettings.replyEnabled ? '🟢 BẬT' : '🔴 TẮT';
+    const status = groupSettings.replyEnabled
+      ? groupSettings.replyStk
+        ? `🟢 BẬT (chỉ STK ${groupSettings.replyStk})`
+        : '🟢 BẬT'
+      : '🔴 TẮT';
     const calGlobal =
       this.settings.calEnabled !== true
         ? '🔴 TẮT'
@@ -1853,6 +1902,7 @@ class BankTransactionUserbot {
 
 📝 Commands:
 /1 on - Bật reply giao dịch cộng (+) bằng "1" (trừ/− không reply)
+/1 on [stk] - Chỉ reply "1" khi tin giao dịch cộng có STK đó
 /1 off - Tắt reply cho nhóm này
 /ai on|off - Bật/tắt AI chat cho nhóm này (mặc định tắt) 👑
 /ai provider openai|claude|grok - Đổi model provider 👑
@@ -2077,7 +2127,7 @@ Hỏi thẻ (卡, 银行卡, 要卡, 换卡, 卡号, ka): gửi "1", nhắn nhó
 /help2 hoặc /help 2 - Hiển thị hướng dẫn này (admin)
 
 ⚠️ **Lưu ý chung:** 
-- Bot chỉ reply tin nhắn có đầy đủ thông tin giao dịch (chế độ /1)
+- Bot chỉ reply tin nhắn có đầy đủ thông tin giao dịch (chế độ /1). /1 on [stk] chỉ reply tin có STK đó
 - Auto-forward hỗ trợ albums (nhiều ảnh/video cùng lúc)
 - Emoji triggers: 📋🔄⭐🎯💫🚀📤📥💬📸
     `.trim();
