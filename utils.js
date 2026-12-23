@@ -1249,12 +1249,14 @@ class Utils {
       rule.counterDate = Utils.vnDateKey(now);
       delete rule.sent;
       delete rule.freeSeqs;
+      delete rule.seqForceNext;
     }
   }
 
   /** Số tiếp theo: số nhỏ nhất đang trống (do tin bị xoá), nếu không có thì nối tiếp số lớn nhất. */
   static nextPicFwdSeq(rule, now = Date.now()) {
     if (rule && (!rule.counterDate || rule.counterDate === Utils.vnDateKey(now))) {
+      if (rule.seqForceNext) return Utils.picFwdCounterToday(rule, now) + 1;
       const free = (Array.isArray(rule.freeSeqs) ? rule.freeSeqs : []).filter((n) => Number.isInteger(n) && n > 0);
       if (free.length) return Math.min(...free);
     }
@@ -1273,6 +1275,7 @@ class Utils {
     rule.counterDate = Utils.vnDateKey(now);
     delete rule.freeSeqs;
     delete rule.sent;
+    delete rule.seqForceNext;
     return true;
   }
 
@@ -1285,13 +1288,17 @@ class Utils {
       rule.counter = Math.max(Number(rule.counter) || 0, seq);
     }
     rule.counterDate = Utils.vnDateKey(now);
+    delete rule.seqForceNext;
   }
 
   /** Ghi tin đã gửi (trong ngày) để biết số nào được giải phóng khi tin bị xoá. */
   static recordPicFwdSent(rule, entry, now = Date.now()) {
     Utils.rollPicFwdDay(rule, now);
     if (!Array.isArray(rule.sent)) rule.sent = [];
-    rule.sent = rule.sent.filter((e) => e.seq !== entry.seq && e.destMessageId !== entry.destMessageId);
+    rule.sent = rule.sent.filter((e) => {
+      if (e.manual) return true;
+      return e.seq !== entry.seq && e.destMessageId !== entry.destMessageId;
+    });
     rule.sent.push({
       seq: entry.seq,
       destMessageId: entry.destMessageId,
@@ -1301,6 +1308,99 @@ class Utils {
     if (rule.sent.length > 2000) rule.sent = rule.sent.slice(-2000);
   }
 
+  /** `#N` ở cuối tin, đúng dạng bot ghi. `#` giữa câu không tính. */
+  static parsePicFwdSeqTail(text) {
+    const match = String(text || '').trim().match(/(?:^|\n)#(\d+)\s*$/);
+    if (!match) return null;
+    const seq = Number(match[1]);
+    return Number.isInteger(seq) && seq >= 1 ? seq : null;
+  }
+
+  static picFwdSeqHeld(rule, seq, except = null) {
+    return (Array.isArray(rule && rule.sent) ? rule.sent : []).some(
+      (entry) => entry !== except && Number(entry.seq) === Number(seq)
+    );
+  }
+
+  static freePicFwdSeq(rule, seq) {
+    if (!rule || !Number.isInteger(seq) || seq < 1) return;
+    if (Utils.picFwdSeqHeld(rule, seq)) return;
+    const free = new Set(Array.isArray(rule.freeSeqs) ? rule.freeSeqs : []);
+    free.add(seq);
+    rule.freeSeqs = Array.from(free).filter((n) => n <= (Number(rule.counter) || 0)).sort((a, b) => a - b);
+    if (!rule.freeSeqs.length) delete rule.freeSeqs;
+    if (!Utils.picFwdSeqHeld(rule, Number(rule.counter) || 0)) delete rule.seqForceNext;
+  }
+
+  static findPicFwdNumberedEntry(rule, chatId, messageId) {
+    if (!rule || !Array.isArray(rule.sent) || chatId == null || messageId == null) return null;
+    const id = Number(messageId);
+    return rule.sent.find((entry) => {
+      if (entry.manual) {
+        return Utils.samePicGroup(entry.groupId, chatId) && Number(entry.messageId) === id;
+      }
+      return Number(entry.destMessageId) === id && Utils.samePicGroup(rule.destGroupId, chatId);
+    }) || null;
+  }
+
+  /**
+   * Tài khoản bot thêm hoặc sửa `#n` trên một tin.
+   * `n` lớn hơn số lớn nhất: tin tiếp theo là n+1, các số bị nhảy qua không thành chỗ trống.
+   * `n` nằm trong dãy: ghi số mới, giải phóng số cũ nếu không còn tin giữ, rồi lấp chỗ trống.
+   */
+  static notePicFwdManualSeq(rule, { seq, chatId, messageId }, now = Date.now()) {
+    if (!rule || !Number.isInteger(seq) || seq < 1) return null;
+    Utils.rollPicFwdDay(rule, now);
+    if (!Array.isArray(rule.sent)) rule.sent = [];
+    rule.counterDate = Utils.vnDateKey(now);
+    const existing = Utils.findPicFwdNumberedEntry(rule, chatId, messageId);
+    const previous = existing && Number(existing.seq) > 0 ? Number(existing.seq) : null;
+    if (existing && previous === seq) return { seq, previous, jumped: false, changed: false };
+
+    const counter = Number(rule.counter) || 0;
+    const jumped = seq > counter;
+    if (existing) existing.seq = seq;
+    else {
+      rule.sent.push({
+        seq,
+        manual: true,
+        groupId: String(chatId),
+        messageId: Number(messageId),
+      });
+    }
+    if (rule.sent.length > 2000) rule.sent = rule.sent.slice(-2000);
+
+    if (jumped) {
+      rule.counter = seq;
+      rule.seqForceNext = true;
+      if (Array.isArray(rule.freeSeqs)) {
+        rule.freeSeqs = rule.freeSeqs.filter((n) => n <= counter);
+        if (!rule.freeSeqs.length) delete rule.freeSeqs;
+      }
+    } else {
+      delete rule.seqForceNext;
+      if (Array.isArray(rule.freeSeqs)) {
+        rule.freeSeqs = rule.freeSeqs.filter((n) => n !== seq);
+        if (!rule.freeSeqs.length) delete rule.freeSeqs;
+      }
+    }
+    if (previous && previous !== seq) Utils.freePicFwdSeq(rule, previous);
+    return { seq, previous, jumped, changed: true };
+  }
+
+  /** Xoá `#` khỏi tin nhưng giữ tin: bỏ số khỏi nhật ký để tin sau lấp. */
+  static clearPicFwdManualSeq(rule, chatId, messageId, now = Date.now()) {
+    if (!rule || !Array.isArray(rule.sent)) return null;
+    if (rule.counterDate && rule.counterDate !== Utils.vnDateKey(now)) return null;
+    const entry = Utils.findPicFwdNumberedEntry(rule, chatId, messageId);
+    if (!entry || !(Number(entry.seq) > 0)) return null;
+    const freed = { ...entry };
+    if (entry.manual) rule.sent = rule.sent.filter((item) => item !== entry);
+    else entry.seq = null;
+    Utils.freePicFwdSeq(rule, Number(freed.seq));
+    return freed;
+  }
+
   /** Tin có entry khớp `match(entry)` bị xoá: bỏ khỏi nhật ký, giải phóng số. Trả về entry hoặc null. */
   static releasePicFwdSeq(rule, match, now = Date.now()) {
     if (!rule || !Array.isArray(rule.sent)) return null;
@@ -1308,9 +1408,7 @@ class Utils {
     const entry = rule.sent.find(match);
     if (!entry) return null;
     rule.sent = rule.sent.filter((e) => e !== entry);
-    const free = new Set(Array.isArray(rule.freeSeqs) ? rule.freeSeqs : []);
-    free.add(entry.seq);
-    rule.freeSeqs = Array.from(free).sort((a, b) => a - b);
+    Utils.freePicFwdSeq(rule, Number(entry.seq));
     return entry;
   }
 

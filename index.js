@@ -667,6 +667,7 @@ class BankTransactionUserbot {
       if (!(await this.checkPicFwdLateAmountText(message))) {
         await this.checkPicFwdMessages(message);
       }
+      if (await this.picFwdMessageFromSelf(message)) await this.notePicFwdOwnSeqMessage(message);
 
       // Kiểm tra auto-forward / mirror reply 1/2/3 (không phụ thuộc vào replyEnabled)
       if (message.replyTo) {
@@ -6927,7 +6928,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
 
   async handlePicFwdEditedMessage(event) {
     const message = event?.message;
-    if (!message || !this.picFwdPending.size) return;
+    if (!message) return;
+    await this.notePicFwdOwnSeqMessage(message, { edited: true });
+    if (!this.picFwdPending.size) return;
     const chatId = Utils.getMessageChatId(message);
     if (!chatId) return;
     const found = this.findPicFwdPending(chatId, (e) => e.sourceMessageId === message.id);
@@ -6935,6 +6938,94 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const text = String(message.message || message.text || '').trim();
     if (!Utils.hasAmountInText(text)) return;
     await this.applyPicFwdLateAmount(found.entry, text);
+  }
+
+  picFwdRulesTouchingGroup(chatId) {
+    const found = [];
+    for (const kind of Object.values(PIC_FORWARD_KINDS)) {
+      const bySource = this.settings[kind.settingsKey] || {};
+      for (const [sourceId, rules] of Object.entries(bySource)) {
+        for (const rule of Array.isArray(rules) ? rules : []) {
+          if (!rule || rule.enabled === false) continue;
+          if (Utils.samePicGroup(sourceId, chatId) || Utils.samePicGroup(rule.destGroupId, chatId)) {
+            found.push({ kind, rule, sourceId });
+          }
+        }
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Tin do tài khoản bot gửi hoặc sửa, có `#N` ở cuối, trong nhóm A hoặc B của Pic3/Pic4/Pic5.
+   * Số lớn hơn dãy thì tin sau là n+1. Số nằm trong dãy thì lấp chỗ trống.
+   */
+  async picFwdMessageFromSelf(message) {
+    if (!message) return false;
+    if (message.out) return true;
+    const me = await this.getMeCached();
+    const myId = Utils.normalizeUserId(me?.id);
+    const sid = Utils.getMessageSenderUserId(message);
+    return !!(myId && sid && sid === myId);
+  }
+
+  async notePicFwdOwnSeqMessage(message, { edited = false } = {}) {
+    if (!(await this.picFwdMessageFromSelf(message))) return;
+    const chatId = Utils.getMessageChatId(message);
+    if (!chatId) return;
+    if (!edited && this.isPicFwdOutbound(chatId)) return;
+    const text = String(message.message || message.text || '');
+    const seq = Utils.parsePicFwdSeqTail(text);
+    const msgAt = message.date ? Number(message.date) * 1000 : Date.now();
+    if (Utils.vnDateKey(msgAt) !== Utils.vnDateKey()) return;
+
+    const touching = this.picFwdRulesTouchingGroup(chatId);
+    if (!touching.length) return;
+    const numbered = touching.filter(({ rule }) => Utils.findPicFwdNumberedEntry(rule, chatId, message.id));
+    let chosen = numbered.length === 1 ? numbered[0] : null;
+    if (!chosen) {
+      const destHits = touching.filter(({ rule }) => Utils.samePicGroup(rule.destGroupId, chatId));
+      if (destHits.length === 1) chosen = destHits[0];
+      else if (touching.length === 1) chosen = touching[0];
+    }
+    if (!chosen) {
+      if (seq) Utils.log(`⚠️ Pic #: bỏ qua ${chatId}/${message.id} vì khớp nhiều rule`);
+      return;
+    }
+
+    const { kind, rule } = chosen;
+    const before = Utils.findPicFwdNumberedEntry(rule, chatId, message.id);
+    if (!seq) {
+      if (!edited || !before) return;
+      const cleared = Utils.clearPicFwdManualSeq(rule, chatId, message.id);
+      if (!cleared) return;
+      if (cleared.destMessageId != null) {
+        const link = this.picLinks.find((row) => row.ruleId === rule.id && row.destMessageId === cleared.destMessageId);
+        if (link) {
+          link.seq = null;
+          Utils.savePicLinks(this.picLinks);
+        }
+      }
+      Utils.saveSettings(this.settings);
+      Utils.log(`🔢 ${kind.label}: xoá #${cleared.seq} trên ${chatId}/${message.id} → số này được dùng lại`);
+      this.notePicFwdPinSend(chatId);
+      return;
+    }
+    if (!edited && before && Number(before.seq) === seq) return;
+    const result = Utils.notePicFwdManualSeq(rule, { seq, chatId, messageId: message.id });
+    if (!result || !result.changed) return;
+    if (before && before.destMessageId != null) {
+      const link = this.picLinks.find((row) => row.ruleId === rule.id && row.destMessageId === before.destMessageId);
+      if (link) {
+        link.seq = seq;
+        Utils.savePicLinks(this.picLinks);
+      }
+    }
+    Utils.saveSettings(this.settings);
+    const how = result.jumped ? `tin sau là #${seq + 1}` : 'tin sau lấp số trống';
+    Utils.log(`🔢 ${kind.label}: ${chatId}/${message.id} #${result.previous || '-'} → #${seq}, ${how}`);
+    this.notePicFwdPinSend(chatId);
+    if (rule.destGroupId) this.notePicFwdPinSend(rule.destGroupId);
   }
 
   async checkPicFwdLateAmountText(message) {
@@ -6972,28 +7063,37 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       for (const rules of Object.values(bySource)) {
         for (const rule of Array.isArray(rules) ? rules : []) {
           if (!Array.isArray(rule.sent) || !rule.sent.length) continue;
-          const fromDest = inChat(rule.destGroupId)
-            ? Utils.releasePicFwdSeq(rule, (e) => ids.has(Number(e.destMessageId)))
-            : null;
-          const fromSource = fromDest
-            ? null
-            : Utils.releasePicFwdSeq(rule, (e) => inChat(e.sourceGroupId) && ids.has(Number(e.sourceMessageId)));
-          const entry = fromDest || fromSource;
-          if (!entry) continue;
-          changed = true;
-          Utils.log(
-            `🗑️ ${kind.label} #${entry.seq}: tin ${fromDest ? 'ở nhóm đích' : 'gốc'} bị xoá → số ${entry.seq} được dùng lại cho tin sau`
-          );
-          const idx = this.picLinks.findIndex((r) => r.ruleId === rule.id && r.destMessageId === entry.destMessageId);
-          if (idx >= 0) {
-            this.picLinks.splice(idx, 1);
-            linksChanged = true;
-          }
-          if (fromSource) {
-            try {
-              await this.client.deleteMessages(rule.destGroupId, [entry.destMessageId], { revoke: true });
-            } catch (error) {
-              Utils.log(`⚠️ ${kind.label}: không xoá được tin ${entry.destMessageId} ở ${rule.destGroupId}: ${error.message}`);
+          for (let guard = 0; guard < 100; guard += 1) {
+            const fromDest = inChat(rule.destGroupId)
+              ? Utils.releasePicFwdSeq(rule, (e) => !e.manual && ids.has(Number(e.destMessageId)))
+              : null;
+            const fromManual = fromDest
+              ? null
+              : Utils.releasePicFwdSeq(
+                  rule,
+                  (e) => e.manual && inChat(e.groupId) && ids.has(Number(e.messageId))
+                );
+            const fromSource = fromDest || fromManual
+              ? null
+              : Utils.releasePicFwdSeq(rule, (e) => !e.manual && inChat(e.sourceGroupId) && ids.has(Number(e.sourceMessageId)));
+            const entry = fromDest || fromManual || fromSource;
+            if (!entry) break;
+            changed = true;
+            const seqLabel = Number(entry.seq) > 0 ? `#${entry.seq}` : 'không còn #';
+            Utils.log(
+              `🗑️ ${kind.label} ${seqLabel}: tin ${fromDest ? 'ở nhóm đích' : fromManual ? 'tự thêm' : 'gốc'} bị xoá → số ${entry.seq || '-'} được dùng lại cho tin sau`
+            );
+            const idx = this.picLinks.findIndex((r) => r.ruleId === rule.id && r.destMessageId === entry.destMessageId);
+            if (idx >= 0) {
+              this.picLinks.splice(idx, 1);
+              linksChanged = true;
+            }
+            if (fromSource && entry.destMessageId != null) {
+              try {
+                await this.client.deleteMessages(rule.destGroupId, [entry.destMessageId], { revoke: true });
+              } catch (error) {
+                Utils.log(`⚠️ ${kind.label}: không xoá được tin ${entry.destMessageId} ở ${rule.destGroupId}: ${error.message}`);
+              }
             }
           }
         }
