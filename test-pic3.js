@@ -220,7 +220,13 @@ const config = require('./config');
 const src = fs.readFileSync(require.resolve('./index.js'), 'utf8');
 const kindsSrc = src.slice(src.indexOf('const PIC_FORWARD_KINDS'), src.indexOf('class BankTransactionUserbot'));
 const bodySrc = src.slice(src.indexOf('  picKind(kindKey)'), src.indexOf('  rateChatId(message)'));
-const Api = { messages: { SendReaction: function (a) { Object.assign(this, a); } }, ReactionEmoji: function (a) { Object.assign(this, a); } };
+const Api = {
+  messages: {
+    SendReaction: function (a) { Object.assign(this, a); },
+    GetMessagesReactions: function (a) { Object.assign(this, a); },
+  },
+  ReactionEmoji: function (a) { Object.assign(this, a); },
+};
 const { PIC_FORWARD_KINDS, T } = new Function(
   'Utils', 'config', 'Api', 'Buffer', 'require',
   `${kindsSrc}\nreturn { PIC_FORWARD_KINDS, T: class T {${bodySrc}} };`
@@ -252,7 +258,10 @@ const { PIC_FORWARD_KINDS, T } = new Function(
       downloadMedia: async () => Buffer.from('img'),
       sendFile: async (to, o) => { files.push({ to, caption: o.caption }); return { id: 900 + files.length }; },
       editMessage: async (to, o) => { edits.push({ to, ...o }); },
-      invoke: async (r) => { invokes.push(r); },
+      invoke: async (r) => {
+        invokes.push(r);
+        if (r && r.id && !r.reaction) return { updates: [] };
+      },
       getInputEntity: async () => ({}),
     },
   });
@@ -363,6 +372,12 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   obj.picLinks.length = 0;
   sendOpts.length = 0;
   const reacts = () => invokes.filter((r) => r.reaction && r.reaction[0].emoticon === '👌');
+  const waitReact = async () => {
+    for (let i = 0; i < 30; i += 1) {
+      if (!obj.reactQueueRunning && !(obj.reactQueue && obj.reactQueue.length)) return;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
   for (const [id, cap] of [[300, '100k'], [301, '200k'], [302, '150k'], [303, '150k']]) {
     extractQueue.push(null);
     await obj.checkPicFwdMessage('pic3', photo(id, cap));
@@ -372,10 +387,11 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(obj.picLinks[1].info.amount, 200000, 'AI lỗi vẫn giữ số tiền caption');
 
   extractQueue.push(mkInfo({ amount: 200000, name: 'Ai Do' }));
+  await waitReact();
   invokes.length = 0;
   sendOpts.length = 0;
   await obj.checkPicFwdMessage('pic4', billMsg(400));
-  await new Promise((r) => setImmediate(r));
+  await waitReact();
   assert.strictEqual(sendOpts[0].replyTo, 301, 'chỉ một QR trùng số tiền → reply');
   assert.strictEqual(reacts().length, 3, 'OK trên QR gốc A, QR #N ở B, và ảnh bill ở B');
   assert.deepStrictEqual(
@@ -386,8 +402,10 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(obj.picLinks[1].billMessageId, 400);
 
   extractQueue.push(mkInfo({ amount: 150000 }));
+  await waitReact();
   invokes.length = 0;
   await obj.checkPicFwdMessage('pic4', billMsg(401));
+  await waitReact();
   assert.strictEqual(sendOpts[1].replyTo, undefined, 'hai QR cùng số tiền, không đủ thông tin → gửi thường');
   assert.strictEqual(reacts().length, 0, 'không reply thì không react OK');
   assert.ok(!obj.picLinks[2].destOkAt && !obj.picLinks[3].destOkAt, 'bill không khớp thì không OK QR ở B');
@@ -395,13 +413,15 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   extractQueue.push(mkInfo({ amount: 150000, name: 'Le C' }));
   obj.picLinks[3].info.name = 'LE C';
   await obj.checkPicFwdMessage('pic4', billMsg(402));
+  await waitReact();
   assert.strictEqual(sendOpts[2].replyTo, 303, 'cùng số tiền nhưng tên phân biệt được');
 
   process.env.PIC_LINK_REACTION = '';
   extractQueue.push(mkInfo({ amount: 100000 }));
+  await waitReact();
   invokes.length = 0;
   await obj.checkPicFwdMessage('pic4', billMsg(403));
-  await new Promise((r) => setImmediate(r));
+  await waitReact();
   assert.strictEqual(sendOpts[3].replyTo, 300);
   assert.strictEqual(reacts().length, 0, 'PIC_LINK_REACTION rỗng thì tắt react');
   delete process.env.PIC_LINK_REACTION;
@@ -504,6 +524,35 @@ const { PIC_FORWARD_KINDS, T } = new Function(
 {
   assert.strictEqual(Utils.findVietQrBankCode('MB'), '970422');
   assert.strictEqual(Utils.findVietQrBankCode('Vietcombank'), '970436');
+  assert.strictEqual(Utils.findVietQrBankCode('MBV'), '970414');
+  assert.strictEqual(Utils.findVietQrBankCode('MBV Bank'), '970414');
+  assert.strictEqual(Utils.findVietQrBankCode('Ngân hàng MBV'), '970414');
+  assert.strictEqual(Utils.findVietQrBankCode('Oceanbank'), '970414');
+  assert.strictEqual(Utils.findVietQrBankCode('MB Bank'), '970422');
+  assert.strictEqual(Utils.findVietQrBankCode('Tecombank'), '970407');
+  assert.strictEqual(Utils.findVietQrBankCode('Teckcombank'), '970407');
+  assert.strictEqual(Utils.findVietQrBankCode('Techcombank'), '970407');
+  assert.strictEqual(Utils.findVietQrBankCode('vib bank'), '970441');
+  assert.strictEqual(Utils.findVietQrBankCode('VIB Bank'), '970441');
+  assert.strictEqual(Utils.findVietQrBankCode('vibbank'), '970441');
+  assert.strictEqual(Utils.findVietQrBankCode('Ngân hàng VIB'), '970441');
+  assert.strictEqual(Utils.findVietQrBankCode('ocb bank'), '970448');
+  assert.strictEqual(Utils.findVietQrBankCode('scb bank'), '970429');
+  assert.strictEqual(Utils.findVietQrBankCode('tcb bank'), '970407');
+  assert.strictEqual(Utils.findVietQrBankCode('vcb bank'), '970436');
+  assert.strictEqual(Utils.findVietQrBankCode('msb bank'), '970426');
+  const vibMsg = Utils.parseTransferInfoForVietQr('vib bank\n719890610\nNGUYEN BA QUANG\n53000');
+  assert.ok(vibMsg, 'tin VIB không nhãn phải parse được');
+  assert.strictEqual(vibMsg.bankCode, '970441');
+  assert.strictEqual(vibMsg.accountNumber, '719890610');
+  assert.strictEqual(vibMsg.accountName, 'NGUYEN BA QUANG');
+  assert.strictEqual(vibMsg.amount, 53000);
+  assert.strictEqual(Utils.normalizeVnBank('MBV'), 'MBV');
+  assert.strictEqual(Utils.normalizeVnBank('OceanBank'), 'MBV');
+  assert.strictEqual(Utils.normalizeVnBank('MB Bank'), 'MBBANK');
+  assert.strictEqual(Utils.normalizeVnBank('Tecombank'), 'TECHCOMBANK');
+  assert.strictEqual(Utils.parseTransferInfoForVietQr('STK 0123456789\nNgân hàng MBV\nTên NGUYEN VAN A\n150000').bankCode, '970414');
+  assert.strictEqual(Utils.parseTransferInfoForVietQr('STK 0123456789\nNgân hàng Tecombank\nTên NGUYEN VAN A\n150000').bankCode, '970407');
   const urlAmt = Utils.generateVietQRUrl({ bankCode: '970422', accountNumber: '123', accountName: 'A', amount: 50000 });
   assert.ok(urlAmt.includes('amount=50000'));
   const url0 = Utils.generateVietQRUrl({ bankCode: '970422', accountNumber: '123', accountName: 'A', amount: 0 });
@@ -1181,6 +1230,65 @@ Utils.saveSettings = () => true;
   else process.env.PIC_FWD_BURST_WINDOW_SEC = prevWindow;
   if (prevBurst === undefined) delete process.env.PIC_FWD_BURST_MS;
   else process.env.PIC_FWD_BURST_MS = prevBurst;
+}
+
+{
+  const reactsOf = (rows, emoticon) => rows.filter((r) => r.reaction && r.reaction.some((x) => x.emoticon === emoticon));
+  const waitReact = async (bot) => {
+    for (let i = 0; i < 20; i += 1) {
+      if (!bot.reactQueueRunning && !(bot.reactQueue && bot.reactQueue.length)) return;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+  const sent = [];
+  const bot = Object.assign(new T(), {
+    reactGapMs: 0,
+    client: {
+      getInputEntity: async () => ({}),
+      invoke: async (r) => {
+        sent.push(r);
+        if (r && r.id && !r.reaction) {
+          return {
+            updates: [{
+              msgId: 77,
+              reactions: {
+                results: [{ chosenOrder: 0, reaction: { emoticon: '❤️' } }],
+              },
+            }],
+          };
+        }
+      },
+    },
+  });
+  await bot.reactHeart(-1001, 77, '❤');
+  await waitReact(bot);
+  assert.strictEqual(reactsOf(sent, '❤').length, 0, 'tin đã có tim thì không gửi lại để khỏi rút tim');
+
+  sent.length = 0;
+  bot.client.invoke = async (r) => {
+    sent.push(r);
+    if (r && r.id && !r.reaction) {
+      return {
+        updates: [{
+          msgId: 78,
+          reactions: {
+            results: [{ chosenOrder: 0, reaction: { emoticon: '❤' } }],
+          },
+        }],
+      };
+    }
+    if (r.reaction && r.reaction.length > 1) {
+      const err = new Error('PREMIUM_ACCOUNT_REQUIRED');
+      throw err;
+    }
+  };
+  await bot.reactHeart(-1001, 78, '👌');
+  await waitReact(bot);
+  assert.strictEqual(
+    sent.filter((r) => r.reaction && r.reaction.length === 1 && r.reaction[0].emoticon === '👌').length,
+    0,
+    'không đè OK lên tim khi tài khoản chỉ giữ một react'
+  );
 }
 
 console.log('pic3 tests OK');
