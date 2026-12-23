@@ -7528,8 +7528,64 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return Utils.getAlternateGroupIds(chatId).some((gid) => (this.picFwdOutboundUntil.get(gid) || 0) > now);
   }
 
+  normalizeReactionEmoticon(emoticon) {
+    return String(emoticon || '').replace(/\uFE0F/g, '');
+  }
+
+  isHeartReaction(emoticon) {
+    const e = this.normalizeReactionEmoticon(emoticon);
+    return e === '❤' || e === '♥' || e === '❤️';
+  }
+
+  myChosenReactionsFromUpdates(updates, messageId) {
+    const list = [];
+    const bags = [];
+    if (updates && Array.isArray(updates.updates)) bags.push(...updates.updates);
+    if (updates && updates.updates && Array.isArray(updates.updates.updates)) bags.push(...updates.updates.updates);
+    for (const upd of bags) {
+      if (!upd) continue;
+      if (messageId != null && upd.msgId != null && Number(upd.msgId) !== Number(messageId)) continue;
+      const results = upd.reactions && Array.isArray(upd.reactions.results) ? upd.reactions.results : [];
+      for (const row of results) {
+        const chosen = row && (row.chosenOrder != null || row.chosen_order != null);
+        const emoticon = row && row.reaction && row.reaction.emoticon;
+        if (chosen && emoticon) list.push(this.normalizeReactionEmoticon(emoticon));
+      }
+      const recent = upd.reactions && Array.isArray(upd.reactions.recentReactions) ? upd.reactions.recentReactions : [];
+      for (const row of recent) {
+        if (!row || !(row.my || row.chosen)) continue;
+        const emoticon = row.reaction && row.reaction.emoticon;
+        if (emoticon) list.push(this.normalizeReactionEmoticon(emoticon));
+      }
+    }
+    return [...new Set(list)];
+  }
+
+  async readMyChosenReactions(chatId, messageId) {
+    if (!Api.messages.GetMessagesReactions) return null;
+    const peer = await this.client.getInputEntity(chatId);
+    const updates = await this.client.invoke(
+      new Api.messages.GetMessagesReactions({
+        peer,
+        id: [messageId],
+      })
+    );
+    return this.myChosenReactionsFromUpdates(updates, messageId);
+  }
+
+  async sendChosenReactions(chatId, messageId, emoticons) {
+    await this.client.invoke(
+      new Api.messages.SendReaction({
+        peer: await this.client.getInputEntity(chatId),
+        msgId: messageId,
+        reaction: emoticons.map((emoticon) => new Api.ReactionEmoji({ emoticon })),
+      })
+    );
+  }
+
   // Thả react qua hàng đợi: giãn cách giữa các lần gửi, gặp flood wait thì chờ rồi thả lại
   // thay vì bỏ qua, và không bắt việc chuyển ảnh phải chờ react.
+  // Không gửi lại emoji tài khoản bot đã thả, và khi thêm OK/bảo trì thì giữ tim sẵn có.
   reactHeart(chatId, messageId, emoticon = '❤') {
     if (!this.reactQueue) {
       this.reactQueue = [];
@@ -7557,13 +7613,40 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       while (this.reactQueue.length) {
         const item = this.reactQueue[0];
         try {
-          await this.client.invoke(
-            new Api.messages.SendReaction({
-              peer: await this.client.getInputEntity(item.chatId),
-              msgId: item.messageId,
-              reaction: [new Api.ReactionEmoji({ emoticon: item.emoticon })],
-            })
-          );
+          const want = this.normalizeReactionEmoticon(item.emoticon);
+          let mine = null;
+          try {
+            mine = await this.readMyChosenReactions(item.chatId, item.messageId);
+          } catch (error) {
+            Utils.log(`⚠️ Không đọc được react hiện có ${item.chatId}/${item.messageId}: ${error.message}`);
+          }
+          if (Array.isArray(mine) && mine.includes(want)) {
+            Utils.log(`↩️ Giữ react ${want} sẵn có ${item.chatId}/${item.messageId}`);
+          } else {
+            const next = Array.isArray(mine) && mine.length ? [...mine, want] : [want];
+            try {
+              await this.sendChosenReactions(item.chatId, item.messageId, next);
+            } catch (error) {
+              const msg = String(error.message || '');
+              const keepHeart =
+                Array.isArray(mine) &&
+                mine.some((e) => this.isHeartReaction(e)) &&
+                !this.isHeartReaction(want) &&
+                /PREMIUM_ACCOUNT_REQUIRED|REACTIONS_TOO_MANY/.test(msg);
+              if (keepHeart) {
+                Utils.log(`↩️ Giữ tim, không đè bằng ${want} ${item.chatId}/${item.messageId}`);
+              } else if (
+                Array.isArray(mine) &&
+                mine.length &&
+                next.length > 1 &&
+                !mine.some((e) => this.isHeartReaction(e))
+              ) {
+                await this.sendChosenReactions(item.chatId, item.messageId, [want]);
+              } else {
+                throw error;
+              }
+            }
+          }
         } catch (error) {
           const waitSec = Number(error.seconds) || 0;
           if (waitSec > 0 && waitSec <= 900 && item.tries < 5) {
