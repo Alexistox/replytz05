@@ -546,6 +546,13 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(Utils.findVietQrBankCode('ZaloPay'), '971101');
   assert.strictEqual(Utils.findVietQrBankCode('Zalo Pay'), '971101');
   assert.strictEqual(Utils.findVietQrBankCode('BIDVVNVX'), '970418');
+  for (const name of ['MoMo', 'MOMO', 'Mo Mo', 'Ví MoMo', 'MoMo Bank']) {
+    assert.strictEqual(Utils.findVietQrBankCode(name), '971025');
+  }
+  assert.strictEqual(Utils.normalizeVnBank('MoMo'), 'MOMO');
+  assert.strictEqual(Utils.normalizeVnBank('Ví MoMo'), 'MOMO');
+  assert.strictEqual(Utils.matchBankName('momo'), 'MoMo');
+  assert.strictEqual(Utils.VIETQR_BANKS['971025'], 'MOMO');
   assert.strictEqual(Utils.findVietQrBankCode('BIDV'), '970418');
   const vibMsg = Utils.parseTransferInfoForVietQr('vib bank\n719890610\nNGUYEN BA QUANG\n53000');
   assert.ok(vibMsg, 'tin VIB không nhãn phải parse được');
@@ -560,6 +567,8 @@ const { PIC_FORWARD_KINDS, T } = new Function(
     ['Zalopay\n0968799023\nTRAN MINH QUAN\n53200', '971101', '0968799023', 'TRAN MINH QUAN', 53200],
     ['Ngân hàng MSB\n88898018384850\nLAM HOANG HAN\n57000', '970426', '88898018384850', 'LAM HOANG HAN', 57000],
     ['BIDVVNVX\n6503104680\nVi Thị Hà\n60000', '970418', '6503104680', 'VI THI HA', 60000],
+    ['MoMo\n0968799023\nTRAN MINH QUAN\n53200', '971025', '0968799023', 'TRAN MINH QUAN', 53200],
+    ['Ví MoMo\n0901234567\nNGUYEN VAN A\n50000', '971025', '0901234567', 'NGUYEN VAN A', 50000],
     ['VIB Bank\n003334340\nNGUYEN MINH KHA\n50000', '970441', '003334340', 'NGUYEN MINH KHA', 50000],
   ];
   for (const [text, bankCode, account, name, amount] of samples) {
