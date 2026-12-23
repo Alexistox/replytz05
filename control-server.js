@@ -106,7 +106,12 @@ async function handleRequest(bot, token, req, res) {
   if (chatMessages && req.method === 'GET') {
     const chatId = chatMessages[1];
     const limit = clampInt(url.searchParams.get('limit'), 1, 100, 30);
-    const messages = await bot.getControlMessages(chatId, limit);
+    const ids = String(url.searchParams.get('ids') || '')
+      .split(',')
+      .map((part) => Number(part.trim()))
+      .filter((id) => Number.isInteger(id) && id > 0)
+      .slice(0, 100);
+    const messages = await bot.getControlMessages(chatId, limit, ids);
     json(res, 200, { ok: true, chatId, messages });
     return;
   }
@@ -122,6 +127,33 @@ async function handleRequest(bot, token, req, res) {
     }
     const replyTo = body.replyTo || body.reply_to || null;
     const result = await bot.controlSendMessage(chatId, text, replyTo);
+    json(res, 200, { ok: true, ...result });
+    return;
+  }
+
+  if (path === '/pic5/replay' && req.method === 'POST') {
+    const body = await readJson(req);
+    const chatId = String(body.chatId || '').trim();
+    const messageId = Number(body.messageId);
+    if (!chatId || !Number.isInteger(messageId) || messageId <= 0) {
+      json(res, 400, { ok: false, error: 'chatId and messageId are required' });
+      return;
+    }
+    const result = await bot.controlReplayPic5Text(chatId, messageId);
+    json(res, 200, { ok: true, ...result });
+    return;
+  }
+
+  if (path === '/react' && req.method === 'POST') {
+    const body = await readJson(req);
+    const chatId = String(body.chatId || '').trim();
+    const messageId = Number(body.messageId);
+    const emoticon = String(body.emoticon || '❤').trim() || '❤';
+    if (!chatId || !Number.isInteger(messageId) || messageId <= 0) {
+      json(res, 400, { ok: false, error: 'chatId and messageId are required' });
+      return;
+    }
+    const result = await bot.controlReact(chatId, messageId, emoticon);
     json(res, 200, { ok: true, ...result });
     return;
   }
@@ -178,8 +210,10 @@ async function handleRequest(bot, token, req, res) {
       'GET /health',
       'GET /status',
       'GET /chats?limit=100',
-      'GET /chats/:id/messages?limit=30',
+      'GET /chats/:id/messages?limit=30&ids=1,2',
       'POST /chats/:id/send { text, replyTo? }',
+      'POST /pic5/replay { chatId, messageId }',
+      'POST /react { chatId, messageId, emoticon? }',
       'GET /ai/:chatId',
       'POST /ai/:chatId { enabled?, prompt? }',
       'POST /ai/provider { provider, model? }',

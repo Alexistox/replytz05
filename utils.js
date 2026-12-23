@@ -1880,9 +1880,10 @@ class Utils {
       MBV: 'MBV', MBVBANK: 'MBV', OCEANBANK: 'MBV', OCEAN: 'MBV', DAIDUONG: 'MBV',
       MODERNBANK: 'MBV', HIENDAI: 'MBV', VIETNAMHIENDAI: 'MBV',
       TECOMBANK: 'TECHCOMBANK', TECKCOMBANK: 'TECHCOMBANK', TECHOMBANK: 'TECHCOMBANK',
+      BIDVVNVX: 'BIDV', ZALOPAY: 'ZALOPAY', ZALO: 'ZALOPAY',
     };
     if (alias[b]) return alias[b];
-    const canon = ['VIETCOMBANK','TECHCOMBANK','VIETINBANK','SACOMBANK','AGRIBANK','MBBANK','MBV','VPBANK','TPBANK','LPBANK','HDBANK','EXIMBANK','SEABANK','NAMABANK','BACABANK','BIDV','ACB','VIB','SHB','OCB','MSB','SCB','ABBANK','PVCOMBANK','BVBANK','KIENLONGBANK','VIETBANK','OCEANBANK','GPBANK','CBBANK','COOPBANK'];
+    const canon = ['VIETCOMBANK','TECHCOMBANK','VIETINBANK','SACOMBANK','AGRIBANK','MBBANK','MBV','VPBANK','TPBANK','LPBANK','HDBANK','EXIMBANK','SEABANK','NAMABANK','BACABANK','BIDV','ACB','VIB','SHB','OCB','MSB','SCB','ABBANK','PVCOMBANK','BVBANK','KIENLONGBANK','VIETBANK','OCEANBANK','GPBANK','CBBANK','COOPBANK','ZALOPAY'];
     const hit = canon.find((c) => b.includes(c));
     if (hit) return hit;
     const key = Object.keys(alias).find((k) => k.length >= 3 && b.includes(k));
@@ -2021,6 +2022,7 @@ class Utils {
     '970427': 'VIETABANK', '970444': 'CBBANK', '970406': 'DONGABANK', '970408': 'GPBANK',
     '970424': 'SHINHAN', '970457': 'WOORI', '970458': 'UOB', '970421': 'VRB',
     '970434': 'INDOVINA', '970456': 'IBK', '546034': 'CAKE', '546035': 'UBANK', '963388': 'TIMO',
+    '971101': 'ZALOPAY',
   };
 
   static parseEmvTlv(str) {
@@ -2922,7 +2924,8 @@ class Utils {
     const rules = [
       [/vietcombank|\bvcb\b/, 'Vietcombank'],
       [/vietinbank|\bvietin\b|\bctg\b/, 'VietinBank'],
-      [/\bbidv\b/, 'BIDV'],
+      [/bidvvnvx|\bbidv\b/, 'BIDV'],
+      [/zalopay|\bzalo\b/, 'ZaloPay'],
       [/agribank/, 'Agribank'],
       [/techcombank|tecombank|teckcombank|techombank|\btcb\b/, 'Techcombank'],
       [/\bmbv\b|mbv\s*bank|modern\s*bank|viet\s*nam\s*hien\s*dai|hien\s*dai|ocean\s*bank|oceanbank/, 'MBV'],
