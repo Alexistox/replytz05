@@ -7855,15 +7855,24 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         try {
           const want = this.normalizeReactionEmoticon(item.emoticon);
           let mine = null;
-          try {
-            mine = await this.readMyChosenReactions(item.chatId, item.messageId);
-          } catch (error) {
-            Utils.log(`⚠️ Không đọc được react hiện có ${item.chatId}/${item.messageId}: ${error.message}`);
+          for (let attempt = 0; attempt < 2 && !Array.isArray(mine); attempt += 1) {
+            try {
+              mine = await this.readMyChosenReactions(item.chatId, item.messageId);
+            } catch (error) {
+              Utils.log(`⚠️ Không đọc được react hiện có ${item.chatId}/${item.messageId}: ${error.message}`);
+            }
           }
-          if (Array.isArray(mine) && mine.includes(want)) {
+          if (!Array.isArray(mine)) {
+            if ((item.readTries || 0) < 2) {
+              item.readTries = (item.readTries || 0) + 1;
+              await sleep(this.reactReadRetryMs === undefined ? 800 : this.reactReadRetryMs);
+              continue;
+            }
+            Utils.log(`↩️ Chưa đọc được react hiện có, không gửi đè ${want} ${item.chatId}/${item.messageId}`);
+          } else if (mine.includes(want)) {
             Utils.log(`↩️ Giữ react ${want} sẵn có ${item.chatId}/${item.messageId}`);
           } else {
-            const next = Array.isArray(mine) && mine.length ? [...mine, want] : [want];
+            const next = mine.length ? [...mine, want] : [want];
             try {
               await this.sendChosenReactions(item.chatId, item.messageId, next);
             } catch (error) {
@@ -9315,16 +9324,59 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return await this.client.getEntity(s);
   }
 
-  async getControlMessages(chatId, limit = 30) {
+  myReactionsFromMessage(message) {
+    const reactions = message && message.reactions;
+    if (!reactions) return [];
+    const list = [];
+    const results = Array.isArray(reactions.results) ? reactions.results : [];
+    for (const row of results) {
+      const chosen = row && (row.chosenOrder != null || row.chosen_order != null);
+      const emoticon = row && row.reaction && row.reaction.emoticon;
+      if (chosen && emoticon) list.push(this.normalizeReactionEmoticon(emoticon));
+    }
+    const recent = Array.isArray(reactions.recentReactions) ? reactions.recentReactions : [];
+    for (const row of recent) {
+      if (!row || !(row.my || row.chosen)) continue;
+      const emoticon = row.reaction && row.reaction.emoticon;
+      if (emoticon) list.push(this.normalizeReactionEmoticon(emoticon));
+    }
+    return [...new Set(list)];
+  }
+
+  async getControlMessages(chatId, limit = 30, ids = null) {
     const peer = await this.resolveControlPeer(chatId);
-    const msgs = await this.client.getMessages(peer, { limit });
-    return (msgs || []).map((m) => ({
+    const idList = Array.isArray(ids)
+      ? ids.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)
+      : [];
+    const msgs = idList.length
+      ? await this.client.getMessages(peer, { ids: idList })
+      : await this.client.getMessages(peer, { limit });
+    return (msgs || []).filter(Boolean).map((m) => ({
       id: m.id,
       date: m.date,
       out: Boolean(m.out),
       text: m.message || m.text || '',
       senderId: m.senderId?.toString?.() || null,
+      myReactions: this.myReactionsFromMessage(m),
     }));
+  }
+
+  async controlReplayPic5Text(chatId, messageId) {
+    const peer = await this.resolveControlPeer(chatId);
+    const msgs = await this.client.getMessages(peer, { ids: [Number(messageId)] });
+    const message = Array.isArray(msgs) ? msgs[0] : null;
+    if (!message || !(message.message || message.text)) {
+      throw new Error('không thấy tin nguồn');
+    }
+    const key = `pic5_${chatId}_${message.id}`;
+    this.processedMessages.delete(key);
+    await this.checkPicFwdMessage('pic5', message);
+    return { chatId: String(chatId), messageId: message.id };
+  }
+
+  async controlReact(chatId, messageId, emoticon = '❤') {
+    await this.reactHeart(chatId, Number(messageId), emoticon || '❤');
+    return { chatId: String(chatId), messageId: Number(messageId), emoticon: emoticon || '❤' };
   }
 
   async controlSendMessage(chatId, text, replyTo = null) {

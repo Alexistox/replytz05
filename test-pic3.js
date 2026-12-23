@@ -560,12 +560,37 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(Utils.findVietQrBankCode('tcb bank'), '970407');
   assert.strictEqual(Utils.findVietQrBankCode('vcb bank'), '970436');
   assert.strictEqual(Utils.findVietQrBankCode('msb bank'), '970426');
+  assert.strictEqual(Utils.findVietQrBankCode('Ngân hàng MSB'), '970426');
+  assert.strictEqual(Utils.findVietQrBankCode('Zalopay'), '971101');
+  assert.strictEqual(Utils.findVietQrBankCode('ZaloPay'), '971101');
+  assert.strictEqual(Utils.findVietQrBankCode('Zalo Pay'), '971101');
+  assert.strictEqual(Utils.findVietQrBankCode('BIDVVNVX'), '970418');
+  assert.strictEqual(Utils.findVietQrBankCode('BIDV'), '970418');
   const vibMsg = Utils.parseTransferInfoForVietQr('vib bank\n719890610\nNGUYEN BA QUANG\n53000');
   assert.ok(vibMsg, 'tin VIB không nhãn phải parse được');
   assert.strictEqual(vibMsg.bankCode, '970441');
   assert.strictEqual(vibMsg.accountNumber, '719890610');
   assert.strictEqual(vibMsg.accountName, 'NGUYEN BA QUANG');
   assert.strictEqual(vibMsg.amount, 53000);
+  const samples = [
+    ['tecombank\n2526768888\nphùng thị hoa\n53000', '970407', '2526768888', 'PHUNG THI HOA', 53000],
+    ['MBV\n02442009\nNguyễn Quỳnh Chi\n57000', '970414', '02442009', 'NGUYEN QUYNH CHI', 57000],
+    ['vib bank\n719890610\nNGUYEN BA QUANG\n53000', '970441', '719890610', 'NGUYEN BA QUANG', 53000],
+    ['Zalopay\n0968799023\nTRAN MINH QUAN\n53200', '971101', '0968799023', 'TRAN MINH QUAN', 53200],
+    ['Ngân hàng MSB\n88898018384850\nLAM HOANG HAN\n57000', '970426', '88898018384850', 'LAM HOANG HAN', 57000],
+    ['BIDVVNVX\n6503104680\nVi Thị Hà\n60000', '970418', '6503104680', 'VI THI HA', 60000],
+    ['VIB Bank\n003334340\nNGUYEN MINH KHA\n50000', '970441', '003334340', 'NGUYEN MINH KHA', 50000],
+  ];
+  for (const [text, bankCode, account, name, amount] of samples) {
+    const parsed = Utils.parseTransferInfoForVietQr(text);
+    assert.ok(parsed, `phải parse được: ${text.split('\n')[0]}`);
+    assert.strictEqual(parsed.bankCode, bankCode);
+    assert.strictEqual(parsed.accountNumber, account);
+    assert.strictEqual(parsed.accountName, name);
+    assert.strictEqual(parsed.amount, amount);
+  }
+  assert.strictEqual(Utils.normalizeVnBank('Zalopay'), 'ZALOPAY');
+  assert.strictEqual(Utils.normalizeVnBank('BIDVVNVX'), 'BIDV');
   assert.strictEqual(Utils.normalizeVnBank('MBV'), 'MBV');
   assert.strictEqual(Utils.normalizeVnBank('OceanBank'), 'MBV');
   assert.strictEqual(Utils.normalizeVnBank('MB Bank'), 'MBBANK');
@@ -824,7 +849,7 @@ Utils.saveSettings = () => true;
 {
   const reactsOf = (rows, emoticon) => rows.filter((r) => r.reaction && r.reaction.some((x) => x.emoticon === emoticon));
   const waitReact = async (bot) => {
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 40; i += 1) {
       if (!bot.reactQueueRunning && !(bot.reactQueue && bot.reactQueue.length)) return;
       await new Promise((r) => setTimeout(r, 10));
     }
@@ -832,6 +857,7 @@ Utils.saveSettings = () => true;
   const sent = [];
   const bot = Object.assign(new T(), {
     reactGapMs: 0,
+    reactReadRetryMs: 0,
     client: {
       getInputEntity: async () => ({}),
       invoke: async (r) => {
@@ -877,6 +903,19 @@ Utils.saveSettings = () => true;
     sent.filter((r) => r.reaction && r.reaction.length === 1 && r.reaction[0].emoticon === '👌').length,
     0,
     'không đè OK lên tim khi tài khoản chỉ giữ một react'
+  );
+
+  sent.length = 0;
+  bot.client.invoke = async (r) => {
+    sent.push(r);
+    if (r && r.id && !r.reaction) throw new Error('read failed');
+  };
+  await bot.reactHeart(-1001, 79, '❤');
+  await waitReact(bot);
+  assert.strictEqual(
+    sent.filter((r) => r.reaction).length,
+    0,
+    'không gửi reaction mới khi chưa đọc được react hiện có'
   );
 }
 
