@@ -1877,9 +1877,12 @@ class Utils {
       CTG: 'VIETINBANK', CONGTHUONG: 'VIETINBANK', STB: 'SACOMBANK', VPB: 'VPBANK', TPB: 'TPBANK',
       AGB: 'AGRIBANK', LPB: 'LPBANK', LIENVIETPOSTBANK: 'LPBANK', LIENVIET: 'LPBANK', HDB: 'HDBANK',
       EIB: 'EXIMBANK', SEA: 'SEABANK', NAB: 'NAMABANK', BAB: 'BACABANK', VIETCAPITALBANK: 'BVBANK',
+      MBV: 'MBV', MBVBANK: 'MBV', OCEANBANK: 'MBV', OCEAN: 'MBV', DAIDUONG: 'MBV',
+      MODERNBANK: 'MBV', HIENDAI: 'MBV', VIETNAMHIENDAI: 'MBV',
+      TECOMBANK: 'TECHCOMBANK', TECKCOMBANK: 'TECHCOMBANK', TECHOMBANK: 'TECHCOMBANK',
     };
     if (alias[b]) return alias[b];
-    const canon = ['VIETCOMBANK','TECHCOMBANK','VIETINBANK','SACOMBANK','AGRIBANK','MBBANK','VPBANK','TPBANK','LPBANK','HDBANK','EXIMBANK','SEABANK','NAMABANK','BACABANK','BIDV','ACB','VIB','SHB','OCB','MSB','SCB','ABBANK','PVCOMBANK','BVBANK','KIENLONGBANK','VIETBANK','OCEANBANK','GPBANK','CBBANK','COOPBANK'];
+    const canon = ['VIETCOMBANK','TECHCOMBANK','VIETINBANK','SACOMBANK','AGRIBANK','MBBANK','MBV','VPBANK','TPBANK','LPBANK','HDBANK','EXIMBANK','SEABANK','NAMABANK','BACABANK','BIDV','ACB','VIB','SHB','OCB','MSB','SCB','ABBANK','PVCOMBANK','BVBANK','KIENLONGBANK','VIETBANK','OCEANBANK','GPBANK','CBBANK','COOPBANK'];
     const hit = canon.find((c) => b.includes(c));
     if (hit) return hit;
     const key = Object.keys(alias).find((k) => k.length >= 3 && b.includes(k));
@@ -2013,7 +2016,7 @@ class Utils {
     '970443': 'SHB', '970448': 'OCB', '970426': 'MSB', '970431': 'EXIMBANK',
     '970440': 'SEABANK', '970429': 'SCB', '970425': 'ABBANK', '970419': 'NCB',
     '970428': 'NAMABANK', '970449': 'LPBANK', '970452': 'KIENLONGBANK', '970454': 'BVBANK',
-    '970438': 'BAOVIETBANK', '970409': 'BACABANK', '970412': 'PVCOMBANK', '970414': 'OCEANBANK',
+    '970438': 'BAOVIETBANK', '970409': 'BACABANK', '970412': 'PVCOMBANK', '970414': 'MBV',
     '970430': 'PGBANK', '970400': 'SAIGONBANK', '970446': 'COOPBANK', '970433': 'VIETBANK',
     '970427': 'VIETABANK', '970444': 'CBBANK', '970406': 'DONGABANK', '970408': 'GPBANK',
     '970424': 'SHINHAN', '970457': 'WOORI', '970458': 'UOB', '970421': 'VRB',
@@ -2921,7 +2924,8 @@ class Utils {
       [/vietinbank|\bvietin\b|\bctg\b/, 'VietinBank'],
       [/\bbidv\b/, 'BIDV'],
       [/agribank/, 'Agribank'],
-      [/techcombank|\btcb\b/, 'Techcombank'],
+      [/techcombank|tecombank|teckcombank|techombank|\btcb\b/, 'Techcombank'],
+      [/\bmbv\b|mbv\s*bank|modern\s*bank|viet\s*nam\s*hien\s*dai|hien\s*dai|ocean\s*bank|oceanbank/, 'MBV'],
       [/mbbank|mb\s*bank|\bmb\b/, 'MB'],
       [/\bacb\b/, 'ACB'],
       [/vpbank|\bvpb\b/, 'VPBank'],
