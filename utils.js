@@ -599,13 +599,25 @@ class Utils {
     return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }
 
-  /** Pic2: bỏ qua reply nếu caption ảnh là "x" hoặc "0" (không phân biệt hoa thường với x) */
+  /** Pic3/Pic5: bỏ qua forward nếu caption ảnh đúng là "x" hoặc "0". */
   static shouldSkipPic2DueToCaption(message) {
     if (!message) return false;
     const caption = (message.message || message.text || '').trim();
     if (!caption) return false;
     const lower = caption.toLowerCase();
     return lower === 'x' || caption === '0';
+  }
+
+  /**
+   * Pic2: không tự reply nếu caption có dấu cách, chữ x, hoặc dấu chấm.
+   * Caption đúng "0" vẫn bỏ qua như trước. Caption trống vẫn reply.
+   */
+  static shouldSkipPic2ReplyDueToCaption(message) {
+    if (!message) return false;
+    const caption = String(message.message || message.text || '');
+    if (!caption) return false;
+    if (caption.trim() === '0') return true;
+    return /[ xX.]/.test(caption);
   }
 
   /** Setforward mirror: reply ở nhóm B đúng chữ 1 / 2 / 3 */

@@ -1975,7 +1975,7 @@ Giống /pic3 (kể cả liên kết Pic4 và /pic5 seq) nhưng tạo ảnh Viet
 \`/pic5 noidung [nhóm A] [nội dung]\` — ghi chú theo nhóm A (ưu tiên hơn toàn bot). \`off\` / trống để tắt.
 Ví dụ: /pic5 on -1001111111111 -1002222222222 123456789,@user
 
-**Lưu ý Pic2:** chỉ chạy khi user gửi **ảnh** (không tính sticker). Album nhiều ảnh: reply **một lần** vào album. Nhiều rule cùng khớp một user → dùng rule **đầu tiên** trong list (một reply cho một tin ảnh, hoặc một reply cho cả album).
+**Lưu ý Pic2:** chỉ chạy khi user gửi **ảnh** (không tính sticker). Album nhiều ảnh: reply **một lần** vào album. Nhiều rule cùng khớp một user → dùng rule **đầu tiên** trong list (một reply cho một tin ảnh, hoặc một reply cho cả album). Caption có dấu cách, chữ x hoặc dấu chấm thì bot không tự reply. Caption đúng 0 cũng không reply.
 **Pic2 với id userbot (\`self\` hoặc id của chính bot):** reply nội dung X được gửi xong sẽ tự xóa sau 1 giây (dùng làm tín hiệu cho bot khác, vd bot kế toán). Rule cho user khác không bị xóa.
 **Pic2 + setforward:** \`/pic2 on [nhóm_đích] self [nội dung]\` — nhận ảnh do chính bot gửi khi /setforward copy sang nhóm đó.
 
@@ -2128,7 +2128,7 @@ Mỗi \`/pic2 on\` **thêm** rule mới trong nhóm (không ghi đè). Sau khi t
 /pic2 off -1001234567890 1
 /pic2 off all -1001234567890
 
-**Ghi chú:** Không tính sticker. Album nhiều ảnh: reply một lần vào album. Nhiều rule cùng user → rule **đầu tiên** trong list được dùng.
+**Ghi chú:** Không tính sticker. Album nhiều ảnh: reply một lần vào album. Nhiều rule cùng user → rule **đầu tiên** trong list được dùng. Caption có dấu cách, chữ x hoặc dấu chấm thì không tự reply. Caption đúng 0 cũng không reply.
 **Setforward:** cấu pic2 ở **nhóm đích** (group B), target = \`self\` hoặc \`me\` — bot tự reply sau khi copy ảnh sang.
       `.trim();
       
@@ -5701,8 +5701,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       return false;
     }
 
-    if (Utils.shouldSkipPic2DueToCaption(message)) {
-      Utils.log(`⏭️ Pic2: bỏ qua ảnh caption "x"/"0" (chat ${chatId}, msg ${message.id})`);
+    if (Utils.shouldSkipPic2ReplyDueToCaption(message)) {
+      Utils.log(`⏭️ Pic2: bỏ qua ảnh vì caption có dấu cách, x, chấm hoặc "0" (chat ${chatId}, msg ${message.id})`);
       return false;
     }
 
@@ -5883,11 +5883,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
     const albumKey = this.pic2AlbumDoneKey(entry.chatId, entry.groupedId);
     if (this.processedMessages.has(albumKey)) return;
-    if (photos.some((photo) => Utils.shouldSkipPic2DueToCaption(photo))) {
+    if (photos.some((photo) => Utils.shouldSkipPic2ReplyDueToCaption(photo))) {
       this.processedMessages.set(albumKey, Date.now());
       this.markPic2AlbumPhotosDone(entry.chatId, photos);
       Utils.log(
-        `⏭️ Pic2: bỏ qua album caption "x"/"0" (chat ${entry.chatId}, album ${String(entry.groupedId)})`
+        `⏭️ Pic2: bỏ qua album vì caption có dấu cách, x, chấm hoặc "0" (chat ${entry.chatId}, album ${String(entry.groupedId)})`
       );
       return;
     }
