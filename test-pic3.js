@@ -560,12 +560,48 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(Utils.findVietQrBankCode('tcb bank'), '970407');
   assert.strictEqual(Utils.findVietQrBankCode('vcb bank'), '970436');
   assert.strictEqual(Utils.findVietQrBankCode('msb bank'), '970426');
+  assert.strictEqual(Utils.findVietQrBankCode('Ngân hàng MSB'), '970426');
+  assert.strictEqual(Utils.findVietQrBankCode('Zalopay'), '971101');
+  assert.strictEqual(Utils.findVietQrBankCode('ZaloPay'), '971101');
+  assert.strictEqual(Utils.findVietQrBankCode('Zalo Pay'), '971101');
+  assert.strictEqual(Utils.findVietQrBankCode('BIDVVNVX'), '970418');
+  assert.strictEqual(Utils.findVietQrBankCode('BIDV'), '970418');
+  assert.strictEqual(Utils.findVietQrBankCode('MoMo'), '971025');
+  assert.strictEqual(Utils.findVietQrBankCode('MOMO'), '971025');
+  assert.strictEqual(Utils.findVietQrBankCode('Mo Mo'), '971025');
+  assert.strictEqual(Utils.findVietQrBankCode('Ví MoMo'), '971025');
+  assert.strictEqual(Utils.findVietQrBankCode('MoMo Bank'), '971025');
   const vibMsg = Utils.parseTransferInfoForVietQr('vib bank\n719890610\nNGUYEN BA QUANG\n53000');
   assert.ok(vibMsg, 'tin VIB không nhãn phải parse được');
   assert.strictEqual(vibMsg.bankCode, '970441');
   assert.strictEqual(vibMsg.accountNumber, '719890610');
   assert.strictEqual(vibMsg.accountName, 'NGUYEN BA QUANG');
   assert.strictEqual(vibMsg.amount, 53000);
+  const samples = [
+    ['tecombank\n2526768888\nphùng thị hoa\n53000', '970407', '2526768888', 'PHUNG THI HOA', 53000],
+    ['MBV\n02442009\nNguyễn Quỳnh Chi\n57000', '970414', '02442009', 'NGUYEN QUYNH CHI', 57000],
+    ['vib bank\n719890610\nNGUYEN BA QUANG\n53000', '970441', '719890610', 'NGUYEN BA QUANG', 53000],
+    ['Zalopay\n0968799023\nTRAN MINH QUAN\n53200', '971101', '0968799023', 'TRAN MINH QUAN', 53200],
+    ['Ngân hàng MSB\n88898018384850\nLAM HOANG HAN\n57000', '970426', '88898018384850', 'LAM HOANG HAN', 57000],
+    ['BIDVVNVX\n6503104680\nVi Thị Hà\n60000', '970418', '6503104680', 'VI THI HA', 60000],
+    ['VIB Bank\n003334340\nNGUYEN MINH KHA\n50000', '970441', '003334340', 'NGUYEN MINH KHA', 50000],
+    ['MoMo\n0968799023\nTRAN MINH QUAN\n53200', '971025', '0968799023', 'TRAN MINH QUAN', 53200],
+    ['Ví MoMo\n0901234567\nNGUYEN VAN A\n50000', '971025', '0901234567', 'NGUYEN VAN A', 50000],
+  ];
+  for (const [text, bankCode, account, name, amount] of samples) {
+    const parsed = Utils.parseTransferInfoForVietQr(text);
+    assert.ok(parsed, `phải parse được: ${text.split('\n')[0]}`);
+    assert.strictEqual(parsed.bankCode, bankCode);
+    assert.strictEqual(parsed.accountNumber, account);
+    assert.strictEqual(parsed.accountName, name);
+    assert.strictEqual(parsed.amount, amount);
+  }
+  assert.strictEqual(Utils.normalizeVnBank('Zalopay'), 'ZALOPAY');
+  assert.strictEqual(Utils.normalizeVnBank('MoMo'), 'MOMO');
+  assert.strictEqual(Utils.normalizeVnBank('Ví MoMo'), 'MOMO');
+  assert.strictEqual(Utils.matchBankName('momo'), 'MoMo');
+  assert.strictEqual(Utils.VIETQR_BANKS['971025'], 'MOMO');
+  assert.strictEqual(Utils.normalizeVnBank('BIDVVNVX'), 'BIDV');
   assert.strictEqual(Utils.normalizeVnBank('MBV'), 'MBV');
   assert.strictEqual(Utils.normalizeVnBank('OceanBank'), 'MBV');
   assert.strictEqual(Utils.normalizeVnBank('MB Bank'), 'MBBANK');
@@ -579,6 +615,28 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   const parsed = Utils.parseTransferInfoForVietQr('STK 0123456789\nNgân hàng MB Bank\nTên NGUYEN VAN A\n150000');
   assert.ok(parsed && parsed.bankCode === '970422');
   assert.ok(parsed.amount === 150000 || parsed.amount > 0);
+  const noName = 'vib bank\n719890610\n53000';
+  assert.strictEqual(Utils.parseTransferInfoForVietQr(noName), null, 'mặc định vẫn cần tên chủ tài khoản');
+  const loose = Utils.parseTransferInfoForVietQr(noName, { requireName: false });
+  assert.ok(loose, 'Pic5 parse được khi thiếu tên');
+  assert.strictEqual(loose.accountNumber, '719890610');
+  assert.strictEqual(loose.bankCode, '970441');
+  assert.strictEqual(loose.accountName, '');
+  assert.strictEqual(loose.amount, 53000);
+  const labeledLoose = Utils.parseTransferInfoForVietQr('STK 0123456789\nNgân hàng MB Bank\n150000', { requireName: false });
+  assert.ok(labeledLoose, 'tin có nhãn thiếu tên vẫn parse khi requireName false');
+  assert.strictEqual(labeledLoose.accountNumber, '0123456789');
+  assert.strictEqual(labeledLoose.accountName, '');
+  const liveNoName = '0123456789\nMB Bank\n150000';
+  assert.strictEqual(Utils.parseTransferInfoForVietQr(liveNoName), null);
+  const liveLoose = Utils.parseTransferInfoForVietQr(liveNoName, { requireName: false });
+  assert.ok(liveLoose && liveLoose.accountNumber === '0123456789' && liveLoose.bankCode === '970422');
+  assert.ok(!liveLoose.accountName);
+  const labeledNoName = 'STK: 0123456789\nNgân hàng: MB Bank\n150000';
+  assert.strictEqual(Utils.parseTransferInfoForVietQr(labeledNoName), null);
+  const labeledLiveLoose = Utils.parseTransferInfoForVietQr(labeledNoName, { requireName: false });
+  assert.ok(labeledLiveLoose && labeledLiveLoose.accountNumber === '0123456789' && labeledLiveLoose.bankCode === '970422');
+  assert.ok(!labeledLiveLoose.accountName);
 }
 {
   const gap = 5 * 60 * 1000;
@@ -819,6 +877,79 @@ Utils.saveSettings = () => true;
   if (prevPin === undefined) delete process.env.PIC_FWD_PIN_MS;
   else process.env.PIC_FWD_PIN_MS = prevPin;
   for (const timer of pinBot.picFwdPinTimers.values()) clearTimeout(timer);
+}
+
+{
+  const reactsOf = (rows, emoticon) => rows.filter((r) => r.reaction && r.reaction.some((x) => x.emoticon === emoticon));
+  const waitReact = async (bot) => {
+    for (let i = 0; i < 40; i += 1) {
+      if (!bot.reactQueueRunning && !(bot.reactQueue && bot.reactQueue.length)) return;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+  const sent = [];
+  const bot = Object.assign(new T(), {
+    reactGapMs: 0,
+    reactReadRetryMs: 0,
+    client: {
+      getInputEntity: async () => ({}),
+      invoke: async (r) => {
+        sent.push(r);
+        if (r && r.id && !r.reaction) {
+          return {
+            updates: [{
+              msgId: 77,
+              reactions: {
+                results: [{ chosenOrder: 0, reaction: { emoticon: '❤️' } }],
+              },
+            }],
+          };
+        }
+      },
+    },
+  });
+  await bot.reactHeart(-1001, 77, '❤');
+  await waitReact(bot);
+  assert.strictEqual(reactsOf(sent, '❤').length, 0, 'tin đã có tim thì không gửi lại để khỏi rút tim');
+
+  sent.length = 0;
+  bot.client.invoke = async (r) => {
+    sent.push(r);
+    if (r && r.id && !r.reaction) {
+      return {
+        updates: [{
+          msgId: 78,
+          reactions: {
+            results: [{ chosenOrder: 0, reaction: { emoticon: '❤' } }],
+          },
+        }],
+      };
+    }
+    if (r.reaction && r.reaction.length > 1) {
+      const err = new Error('PREMIUM_ACCOUNT_REQUIRED');
+      throw err;
+    }
+  };
+  await bot.reactHeart(-1001, 78, '👌');
+  await waitReact(bot);
+  assert.strictEqual(
+    sent.filter((r) => r.reaction && r.reaction.length === 1 && r.reaction[0].emoticon === '👌').length,
+    0,
+    'không đè OK lên tim khi tài khoản chỉ giữ một react'
+  );
+
+  sent.length = 0;
+  bot.client.invoke = async (r) => {
+    sent.push(r);
+    if (r && r.id && !r.reaction) throw new Error('read failed');
+  };
+  await bot.reactHeart(-1001, 79, '❤');
+  await waitReact(bot);
+  assert.strictEqual(
+    sent.filter((r) => r.reaction).length,
+    0,
+    'không gửi reaction mới khi chưa đọc được react hiện có'
+  );
 }
 
 {
@@ -1166,64 +1297,570 @@ Utils.saveSettings = () => true;
   Utils.savePicLinks = origSaveLinks;
 }
 
+
 {
-  const reactsOf = (rows, emoticon) => rows.filter((r) => r.reaction && r.reaction.some((x) => x.emoticon === emoticon));
-  const waitReact = async (bot) => {
-    for (let i = 0; i < 20; i += 1) {
-      if (!bot.reactQueueRunning && !(bot.reactQueue && bot.reactQueue.length)) return;
-      await new Promise((r) => setTimeout(r, 10));
-    }
-  };
-  const sent = [];
-  const bot = Object.assign(new T(), {
-    reactGapMs: 0,
-    client: {
-      getInputEntity: async () => ({}),
-      invoke: async (r) => {
-        sent.push(r);
-        if (r && r.id && !r.reaction) {
-          return {
-            updates: [{
-              msgId: 77,
-              reactions: {
-                results: [{ chosenOrder: 0, reaction: { emoticon: '❤️' } }],
-              },
-            }],
-          };
-        }
+  const prevBurst = process.env.PIC_FWD_BURST_MS;
+  const prevWindow = process.env.PIC_FWD_BURST_WINDOW_SEC;
+  process.env.PIC_FWD_BURST_MS = '30';
+  process.env.PIC_FWD_BURST_WINDOW_SEC = '12';
+  const sentBurst = [];
+  const now = Math.floor(Date.now() / 1000);
+  const burstPhoto = (id, caption, date) => ({
+    id,
+    date,
+    message: caption,
+    media: { className: 'MessageMediaPhoto' },
+    chatId: -1001,
+  });
+  const history = [];
+  for (let i = 0; i < 9; i++) history.push(burstPhoto(41 + i, `${70000 + i}`, now - 8 + i));
+  history.push(burstPhoto(10, 'cũ', now - 120));
+  const burstBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'burst', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['555'], sent: [] }],
       },
     },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        sentBurst.push({ to, caption: o.caption });
+        return { id: 800 + sentBurst.length };
+      },
+      getMessages: async () => history,
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
   });
-  await bot.reactHeart(-1001, 77, '❤');
-  await waitReact(bot);
-  assert.strictEqual(reactsOf(sent, '❤').length, 0, 'tin đã có tim thì không gửi lại để khỏi rút tim');
+  PIC_FORWARD_KINDS.pic3.classify = async () => true;
+  await burstBot.checkPicFwdMessage('pic3', history[8]);
+  assert.strictEqual(sentBurst.length, 9, 'chỉ nhận tin cuối thì vẫn lấy đủ 9 ảnh forward');
+  assert.deepStrictEqual(
+    sentBurst.map((row) => row.caption),
+    history.slice(0, 9).map((m, i) => `${m.message}\n#${i + 1}`),
+    'ảnh sót được gửi theo đúng thứ tự tin gốc'
+  );
+  assert.ok(!sentBurst.some((row) => String(row.caption).startsWith('cũ')), 'ảnh ngoài cửa sổ thời gian không bị lấy lại');
+  const burstDeadline = Date.now() + 14000;
+  while (burstBot.picFwdBurstResweeps?.size && Date.now() < burstDeadline) {
+    await new Promise((r) => setTimeout(r, 40));
+  }
 
-  sent.length = 0;
-  bot.client.invoke = async (r) => {
-    sent.push(r);
-    if (r && r.id && !r.reaction) {
-      return {
-        updates: [{
-          msgId: 78,
-          reactions: {
-            results: [{ chosenOrder: 0, reaction: { emoticon: '❤' } }],
-          },
-        }],
-      };
-    }
-    if (r.reaction && r.reaction.length > 1) {
-      const err = new Error('PREMIUM_ACCOUNT_REQUIRED');
-      throw err;
-    }
+  const sentAgain = [];
+  burstBot.settings.pic3Settings['-1001'][0].sent = history.slice(0, 8).map((m, i) => ({
+    seq: i + 1,
+    sourceGroupId: '-1001',
+    sourceMessageId: m.id,
+    destMessageId: 800 + i,
+  }));
+  burstBot.settings.pic3Settings['-1001'][0].counter = 8;
+  burstBot.processedMessages = new Map();
+  burstBot.picLinks = [];
+  burstBot.client.sendFile = async (to, o) => {
+    sentAgain.push({ to, caption: o.caption });
+    return { id: 900 + sentAgain.length };
   };
-  await bot.reactHeart(-1001, 78, '👌');
-  await waitReact(bot);
+  await burstBot.checkPicFwdMessage('pic3', history[8]);
+  assert.strictEqual(sentAgain.length, 1, 'sau khi khởi động lại không gửi lại ảnh đã forward');
+  assert.strictEqual(sentAgain[0].caption, `${history[8].message}\n#9`);
+  burstBot.settings.pic3Settings['-1001'][0].sent = history.slice(0, 8).map((m, i) => ({
+    seq: i + 1,
+    sourceGroupId: '-1001',
+    sourceMessageId: m.id,
+    destMessageId: 800 + i,
+  }));
+  burstBot.processedMessages = new Map();
+  burstBot.picLinks = [{ sourceGroupId: '-1001', sourceMessageId: history[8].id }];
+  const sentLinked = [];
+  burstBot.client.sendFile = async (to, o) => {
+    sentLinked.push({ to, caption: o.caption });
+    return { id: 950 + sentLinked.length };
+  };
+  await burstBot.checkPicFwdMessage('pic3', history[8]);
+  assert.strictEqual(sentLinked.length, 0, 'ảnh đã có trong picLinks không gửi lại dù rule.sent thiếu');
+  const restartDeadline = Date.now() + 14000;
+  while (burstBot.picFwdBurstResweeps?.size && Date.now() < restartDeadline) {
+    await new Promise((r) => setTimeout(r, 40));
+  }
+
+  process.env.PIC_FWD_BURST_WINDOW_SEC = '1';
+  const lateHistory = [];
+  const lateSent = [];
+  const lateBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'late', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['555'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        lateSent.push({ to, caption: o.caption });
+        return { id: 950 + lateSent.length };
+      },
+      getMessages: async () => lateHistory,
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  lateHistory.push(burstPhoto(41, '71000', now));
+  await lateBot.checkPicFwdMessage('pic3', lateHistory[0]);
+  for (let i = 1; i < 9; i++) lateHistory.push(burstPhoto(41 + i, `${71000 + i}`, now));
+  await new Promise((r) => setTimeout(r, 1200));
+  assert.strictEqual(lateSent.length, 9, 'ảnh tới sau lần quét đầu vẫn được lấy đủ');
+  assert.deepStrictEqual(
+    lateSent.map((row) => row.caption),
+    lateHistory.map((m, i) => `${m.message}\n#${i + 1}`)
+  );
+
+  const outboundSent = [];
+  const outboundHistory = [];
+  const outboundBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'out', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['555', '1'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map([['-1001', Date.now() + 10000]]),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async (message) => ({ id: message.out ? 1n : 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        outboundSent.push({ to, caption: o.caption });
+        return { id: 980 + outboundSent.length };
+      },
+      getMessages: async () => outboundHistory,
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  const ownPhoto = { ...burstPhoto(70, 'ảnh bot', now), out: true };
+  outboundHistory.push(ownPhoto);
+  await outboundBot.checkPicFwdMessage('pic3', ownPhoto);
+  outboundBot.picFwdOutboundUntil.set('-1001', 0);
+  outboundHistory.push(burstPhoto(71, '72000', now));
+  await outboundBot.checkPicFwdMessage('pic3', outboundHistory[1]);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepStrictEqual(
+    outboundSent.map((row) => row.caption),
+    ['72000\n#1'],
+    'ảnh bot vừa gửi không bị lấy lại sau khi hết cửa sổ outbound'
+  );
+
+  const skipSent = [];
+  const skipHistory = [burstPhoto(80, '73000', now), burstPhoto(81, 'ảnh người khác', now)];
+  const skipBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'skip', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['555'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async (message) => ({ id: message.id === 81 ? 999n : 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        skipSent.push({ to, caption: o.caption });
+        return { id: 990 + skipSent.length };
+      },
+      getMessages: async () => skipHistory,
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await skipBot.checkPicFwdMessage('pic3', skipHistory[0]);
+  await new Promise((r) => setTimeout(r, 1400));
+  assert.deepStrictEqual(skipSent.map((row) => row.caption), ['73000\n#1'], 'ảnh người khác không bị chuyển');
+  assert.ok(!skipBot.picFwdBurstResweeps?.size, 'ảnh bị từ chối không giữ vòng quét chạy mãi');
+
+  const clearedSent = [];
+  const clearedHistory = [burstPhoto(90, '74000', now)];
+  const clearedBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'cleared', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['555'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        clearedSent.push({ to, caption: o.caption });
+        return { id: 995 + clearedSent.length };
+      },
+      getMessages: async () => clearedHistory,
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await clearedBot.checkPicFwdMessage('pic3', clearedHistory[0]);
+  assert.strictEqual(clearedSent.length, 1);
+  delete clearedBot.settings.pic3Settings['-1001'][0].sent;
+  await new Promise((r) => setTimeout(r, 200));
+  assert.strictEqual(clearedSent.length, 1, 'xoá danh sách đã gửi không làm ảnh cũ bị chuyển lại');
+
+  const incompleteSent = [];
+  let incompleteTries = 0;
+  const incompletePhoto = burstPhoto(100, '75000', now);
+  const incompleteBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'user', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['@alice'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => {
+      incompleteTries += 1;
+      return incompleteTries === 1 ? { id: 555n } : { id: 555n, username: 'alice', className: 'User' };
+    },
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        incompleteSent.push({ to, caption: o.caption });
+        return { id: 996 + incompleteSent.length };
+      },
+      getMessages: async () => [incompletePhoto],
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await incompleteBot.checkPicFwdMessage('pic3', incompletePhoto);
+  assert.strictEqual(incompleteSent.length, 0, 'sender thiếu username chưa được chuyển theo rule @username');
+  assert.ok(!incompleteBot.processedMessages.has('pic3_-1001_100'), 'chưa nhớ ảnh khi chưa biết username');
+  await incompleteBot.checkPicFwdMessage('pic3', incompletePhoto);
+  assert.deepStrictEqual(incompleteSent.map((row) => row.caption), ['75000\n#1'], 'lần sau có username thì vẫn chuyển');
+
+  const entitySent = [];
+  const entityPhoto = burstPhoto(101, '76000', now);
+  const entityBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'entity', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['@alice'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        entitySent.push({ to, caption: o.caption });
+        return { id: 997 + entitySent.length };
+      },
+      getEntity: async () => ({ id: 555n, username: 'alice', className: 'User' }),
+      getMessages: async () => [entityPhoto],
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await entityBot.checkPicFwdMessage('pic3', entityPhoto);
+  assert.deepStrictEqual(entitySent.map((row) => row.caption), ['76000\n#1'], 'lấy username từ entity thì chuyển được');
+
+  const knownSkipSent = [];
+  let knownSkipTries = 0;
+  const knownSkipPhoto = burstPhoto(102, 'ảnh người khác', now);
+  const knownSkipBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'known', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['@alice'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => {
+      knownSkipTries += 1;
+      return { id: 999n, username: 'bob', className: 'User' };
+    },
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        knownSkipSent.push({ to, caption: o.caption });
+        return { id: 998 + knownSkipSent.length };
+      },
+      getMessages: async () => [knownSkipPhoto],
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await knownSkipBot.checkPicFwdMessage('pic3', knownSkipPhoto);
+  await knownSkipBot.checkPicFwdMessage('pic3', knownSkipPhoto);
+  assert.strictEqual(knownSkipSent.length, 0);
+  assert.ok(knownSkipTries >= 1);
+  assert.ok(knownSkipBot.processedMessages.has('pic3_-1001_102'), 'username đã biết và không khớp thì nhớ đã xử lý');
+
+  const minSent = [];
+  const minPhoto = burstPhoto(103, '77000', now);
+  const minBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'min', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['@alice'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n, className: 'User', min: true }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        minSent.push({ to, caption: o.caption });
+        return { id: 999 + minSent.length };
+      },
+      getEntity: async () => ({ id: 555n, username: 'alice', className: 'User', min: false }),
+      getMessages: async () => [minPhoto],
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await minBot.checkPicFwdMessage('pic3', minPhoto);
+  assert.deepStrictEqual(minSent.map((row) => row.caption), ['77000\n#1'], 'user min thiếu username vẫn lấy được username đầy đủ');
+
+  const retrySent = [];
+  let retryReady = false;
+  const retryHistory = [burstPhoto(110, '78000', now), burstPhoto(111, '78001', now)];
+  const retryBot = Object.assign(new T(), {
+    settings: {
+      pic3Settings: {
+        '-1001': [{ id: 'retry', enabled: true, destGroupId: '-1002', sourceGroupId: '-1001', allowed: ['@alice'], sent: [] }],
+      },
+    },
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () =>
+      retryReady ? { id: 555n, username: 'alice', className: 'User' } : { id: 555n },
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async (to, o) => {
+        retrySent.push({ to, caption: o.caption });
+        return { id: 1100 + retrySent.length };
+      },
+      getMessages: async () => retryHistory,
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await retryBot.checkPicFwdMessage('pic3', retryHistory[1]);
+  assert.strictEqual(retrySent.length, 0, 'chưa biết username thì chưa chuyển');
+  assert.ok(retryBot.picFwdBurstResweeps?.size, 'username chưa biết vẫn mở vòng quét lại');
+  retryReady = true;
+  const retryDeadline = Date.now() + 2000;
+  while (retrySent.length < 2 && Date.now() < retryDeadline) {
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  assert.deepStrictEqual(
+    retrySent.map((row) => row.caption),
+    ['78000\n#1', '78001\n#2'],
+    'vòng quét lấy lại ảnh khi username hiện ra sau'
+  );
+
+  const lateDeadline = Date.now() + 3000;
+  while (
+    (lateBot.picFwdBurstResweeps?.size ||
+      outboundBot.picFwdBurstResweeps?.size ||
+      skipBot.picFwdBurstResweeps?.size ||
+      clearedBot.picFwdBurstResweeps?.size ||
+      incompleteBot.picFwdBurstResweeps?.size ||
+      entityBot.picFwdBurstResweeps?.size ||
+      knownSkipBot.picFwdBurstResweeps?.size ||
+      minBot.picFwdBurstResweeps?.size ||
+      retryBot.picFwdBurstResweeps?.size) &&
+    Date.now() < lateDeadline
+  ) {
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  if (prevWindow === undefined) delete process.env.PIC_FWD_BURST_WINDOW_SEC;
+  else process.env.PIC_FWD_BURST_WINDOW_SEC = prevWindow;
+  if (prevBurst === undefined) delete process.env.PIC_FWD_BURST_MS;
+  else process.env.PIC_FWD_BURST_MS = prevBurst;
+}
+
+{
+  assert.strictEqual(Utils.parsePicFwdSeqTail('gốc\nriêng\n#4'), 4);
+  assert.strictEqual(Utils.parsePicFwdSeqTail('#12'), 12);
+  assert.strictEqual(Utils.parsePicFwdSeqTail('ck #3 rồi thôi'), null);
+  assert.strictEqual(Utils.parsePicFwdSeqTail('không có số'), null);
+
+  const day = Date.parse('2026-12-14T05:00:00Z');
+  const rule = { counter: 0, destGroupId: '-100B' };
+  const send = (destId) => {
+    const seq = Utils.nextPicFwdSeq(rule, day);
+    Utils.commitPicFwdSeq(rule, seq, day);
+    Utils.recordPicFwdSent(rule, { seq, destMessageId: destId, sourceGroupId: '-100A', sourceMessageId: destId + 1000 }, day);
+    return seq;
+  };
+  assert.deepStrictEqual([send(1), send(2), send(3), send(4), send(5)], [1, 2, 3, 4, 5]);
+  const jumped = Utils.notePicFwdManualSeq(rule, { seq: 8, chatId: '-100B', messageId: 5 }, day);
+  assert.strictEqual(jumped.jumped, true);
+  assert.strictEqual(rule.counter, 8);
+  assert.deepStrictEqual(rule.freeSeqs, [5]);
+  assert.strictEqual(Utils.nextPicFwdSeq(rule, day), 9, 'sửa thành số lớn nhất thì tin sau là n+1');
+  assert.ok(!rule.freeSeqs || (!rule.freeSeqs.includes(6) && !rule.freeSeqs.includes(7)), 'số bị nhảy qua không thành chỗ trống');
+  Utils.commitPicFwdSeq(rule, 9, day);
+  Utils.recordPicFwdSent(rule, { seq: 9, destMessageId: 9, sourceGroupId: '-100A', sourceMessageId: 1009 }, day);
+  assert.strictEqual(Utils.nextPicFwdSeq(rule, day), 5, 'sau n+1 thì lấp số cũ đã giải phóng');
+
+  const inside = { counter: 0, destGroupId: '-100B' };
+  for (let i = 1; i <= 8; i += 1) {
+    Utils.commitPicFwdSeq(inside, i, day);
+    Utils.recordPicFwdSent(inside, { seq: i, destMessageId: i, sourceGroupId: '-100A', sourceMessageId: 1000 + i }, day);
+  }
+  Utils.notePicFwdManualSeq(inside, { seq: 6, chatId: '-100B', messageId: 8 }, day);
+  assert.strictEqual(inside.counter, 8);
+  assert.deepStrictEqual(inside.freeSeqs, [8]);
+  assert.strictEqual(Utils.nextPicFwdSeq(inside, day), 8, 'sửa trong dãy thì tin sau lấp chỗ trống');
+  Utils.releasePicFwdSeq(inside, (e) => e.destMessageId === 5, day);
+  assert.strictEqual(Utils.nextPicFwdSeq(inside, day), 5, 'trong dãy: chỗ trống nhỏ nhất được lấp trước');
+
+  const added = { counter: 5, counterDate: Utils.vnDateKey(day), destGroupId: '-100B' };
+  Utils.notePicFwdManualSeq(added, { seq: 8, chatId: '-100A', messageId: 77 }, day);
+  assert.strictEqual(added.counter, 8);
+  assert.strictEqual(Utils.nextPicFwdSeq(added, day), 9, 'thêm tin # lớn nhất thì tin sau là n+1');
+  assert.strictEqual(added.freeSeqs, undefined, 'số bị nhảy qua không thành chỗ trống');
+
+  const cleared = Utils.clearPicFwdManualSeq(added, '-100A', 77, day);
+  assert.strictEqual(cleared.seq, 8);
+  assert.strictEqual(Utils.nextPicFwdSeq(added, day), 8, 'xoá # thì số đó được dùng lại');
+
+  const removed = { counter: 0, destGroupId: '-100B' };
+  Utils.commitPicFwdSeq(removed, 1, day);
+  Utils.recordPicFwdSent(removed, { seq: 1, destMessageId: 1, sourceGroupId: '-100A', sourceMessageId: 11 }, day);
+  Utils.releasePicFwdSeq(removed, (e) => e.destMessageId === 1, day);
+  assert.strictEqual(Utils.nextPicFwdSeq(removed, day), 1, 'xoá tin thì số được dùng lại');
+
+  const kept = { counter: 0, destGroupId: '-100B' };
+  Utils.commitPicFwdSeq(kept, 1, day);
+  Utils.recordPicFwdSent(kept, { seq: 1, destMessageId: 21, sourceGroupId: '-100A', sourceMessageId: 11 }, day);
+  Utils.clearPicFwdManualSeq(kept, '-100B', 21, day);
+  assert.strictEqual(kept.sent[0].destMessageId, 21, 'xoá # vẫn giữ tin đã chuyển để xoá tin gốc còn kéo theo tin đích');
+  assert.strictEqual(Utils.nextPicFwdSeq(kept, day), 1);
+}
+
+{
+  const bot = new T();
+  const info = { account: '0123456789', name: 'NGUYEN VAN A' };
   assert.strictEqual(
-    sent.filter((r) => r.reaction && r.reaction.length === 1 && r.reaction[0].emoticon === '👌').length,
-    0,
-    'không đè OK lên tim khi tài khoản chỉ giữ một react'
+    bot.buildPic5FwdCaption('', '', 3, '', info),
+    'STK: 0123456789\nTên: NGUYEN VAN A\n#3',
+    'Pic5 caption có STK và tên'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('1tr', 'ghi chú rule', 4, 'ck', info),
+    '1tr\nSTK: 0123456789\nTên: NGUYEN VAN A\nghi chú rule\nck\n#4',
+    'Pic5 caption giữ gốc, rule, noidung'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('STK: 0123456789\nTên: NGUYEN VAN A', '', 5, '', info),
+    'STK: 0123456789\nTên: NGUYEN VAN A\n#5',
+    'Pic5 không lặp STK/tên đã có trong caption gốc'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('', '', 6, '', { account: '0123 456 789' }),
+    'STK: 0123456789\n#6',
+    'Pic5 thiếu tên thì chỉ thêm STK'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('', '', 7, '', { accountNumber: '0987654321', accountName: 'TRAN THI B' }),
+    'STK: 0987654321\nTên: TRAN THI B\n#7',
+    'Pic5 đọc accountNumber/accountName'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('30000', '', 8, 'Napas247', { account: '0123456789' }),
+    '30000\nSTK: 0123456789\nNapas247\n#8',
+    'Pic5 không có tên vẫn tạo caption gửi'
   );
 }
+
+assert.strictEqual(Utils.getZMediaKind({ media: { className: 'MessageMediaPhoto' } }), 'photo');
+assert.strictEqual(
+  Utils.getZMediaKind({
+    media: {
+      className: 'MessageMediaDocument',
+      document: { mimeType: 'video/mp4', attributes: [{ className: 'DocumentAttributeVideo' }] },
+    },
+  }),
+  'video'
+);
+assert.strictEqual(
+  Utils.getZMediaKind({
+    media: {
+      className: 'MessageMediaDocument',
+      document: { mimeType: 'image/webp', attributes: [{ className: 'DocumentAttributeSticker' }] },
+    },
+  }),
+  null,
+  '/z không lưu sticker'
+);
+assert.strictEqual(Utils.zMediaFileExtension({ media: { document: { mimeType: 'image/png' } } }, 'photo'), 'png');
 
 console.log('pic3 tests OK');
   process.exit(0);
