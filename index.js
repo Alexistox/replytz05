@@ -50,7 +50,10 @@ const PIC_FORWARD_KINDS = {
     recordLink: true,
     acceptsText: true,
     textWhat: 'thông tin chuyển khoản ngân hàng VN',
-    classifyText: async ({ text }) => (Utils.parseTransferInfoForVietQr(text) ? true : false),
+    classifyText: async ({ text }) =>
+      Utils.parseTransferInfoForVietQr(text) || Utils.parseTransferInfoForVietQr(text, { requireName: false })
+        ? true
+        : false,
     renderVietQr: true,
   },
 };
@@ -6716,13 +6719,49 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const rules = Utils.getPicFwdRulesForGroup(this.settings, kind.settingsKey, chatId) || [];
     const id = Number(messageId);
     const chats = Utils.getAlternateGroupIds(chatId).map(String);
-    return rules.some((rule) =>
-      (rule.sent || []).some(
-        (entry) =>
-          Number(entry.sourceMessageId) === id &&
-          (!entry.sourceGroupId || chats.includes(String(entry.sourceGroupId)))
+    if (
+      rules.some((rule) =>
+        (rule.sent || []).some(
+          (entry) =>
+            Number(entry.sourceMessageId) === id &&
+            (!entry.sourceGroupId || chats.includes(String(entry.sourceGroupId)))
+        )
       )
+    ) {
+      return true;
+    }
+    return (this.picLinks || []).some(
+      (record) =>
+        Number(record.sourceMessageId) === id && chats.includes(String(record.sourceGroupId || ''))
     );
+  }
+
+  /** Sau restart: gửi lại ảnh Pic5 nhóm A chưa có tin tương ứng ở nhóm B. */
+  async catchUpPic5UnsentPhotos() {
+    const groups = this.settings.pic5Settings || {};
+    for (const chatId of Object.keys(groups)) {
+      const rules = (groups[chatId] || []).filter((r) => r && r.enabled);
+      if (!rules.length) continue;
+      let messages = [];
+      try {
+        const peer = await this.resolveControlPeer(chatId);
+        messages = await this.client.getMessages(peer, { limit: 80 });
+      } catch (error) {
+        Utils.log(`⚠️ Pic5 catch-up không đọc được ${chatId}: ${error.message}`);
+        continue;
+      }
+      const today = Utils.vnDateKey();
+      const pending = (messages || [])
+        .filter((m) => m && m.id != null && Utils.hasPhoto(m))
+        .filter((m) => Utils.vnDateKey(Number(m.date || 0) * 1000) === today)
+        .filter((m) => !this.picFwdSourceAlreadySent('pic5', chatId, m.id))
+        .sort((a, b) => Number(a.id) - Number(b.id));
+      if (!pending.length) continue;
+      Utils.log(`🧩 Pic5 catch-up ${chatId}: ${pending.length} ảnh chưa gửi sang nhóm B`);
+      for (const message of pending) {
+        await this.checkPicFwdMessage('pic5', message, { fromCatchUp: true });
+      }
+    }
   }
 
   async withPicFwdBurstLock(key, fn) {
@@ -6910,7 +6949,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         if (!kind.acceptsText) return;
         const rawText = message.message || message.text || '';
         const looks = Utils.looksLikeTransferInfoText(rawText);
-        if (!looks && !(kind.renderVietQr && Utils.parseTransferInfoForVietQr(rawText))) return;
+        const pic5Text =
+          kind.renderVietQr &&
+          (Utils.parseTransferInfoForVietQr(rawText) ||
+            Utils.parseTransferInfoForVietQr(rawText, { requireName: false }));
+        if (!looks && !pic5Text) return;
       }
       const chatId = Utils.getMessageChatId(message);
       if (!chatId) return;
@@ -7207,7 +7250,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     }
 
     if (kind.renderVietQr) {
-      const parsed = Utils.parseTransferInfoForVietQr(text);
+      const parsed =
+        Utils.parseTransferInfoForVietQr(text) ||
+        Utils.parseTransferInfoForVietQr(text, { requireName: false });
       if (parsed) {
         const seedInfo = {
           account: parsed.accountNumber,
@@ -7711,7 +7756,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           }
         }
       } else {
-        const parsed = Utils.parseTransferInfoForVietQr(text);
+        const parsed =
+          Utils.parseTransferInfoForVietQr(text) ||
+          Utils.parseTransferInfoForVietQr(text, { requireName: false });
         if (parsed) {
           destIsPhoto = true;
           const parsedName = Utils.isWeakAccountName(parsed.accountName, parsed.bankName)
@@ -7737,7 +7784,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       else if (!String(text).trim() && sameAccount && !seed.amount && prev.amount) seed.amount = prev.amount;
       else if (Utils.hasPhoto(message) && !seed.amount) seed.amount = null;
       else if (!Utils.hasPhoto(message)) {
-        const parsed = Utils.parseTransferInfoForVietQr(text);
+        const parsed =
+          Utils.parseTransferInfoForVietQr(text) ||
+          Utils.parseTransferInfoForVietQr(text, { requireName: false });
         if (parsed) seed.amount = parsed.amount > 0 ? parsed.amount : null;
       }
 
@@ -9850,6 +9899,9 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       await this.controlServer.start();
       this.armPicQrReminders();
       this.refreshPicFwdPinsOnStart();
+      this.catchUpPic5UnsentPhotos().catch((error) =>
+        Utils.log(`⚠️ Pic5 catch-up lỗi: ${error.message}`)
+      );
 
       // Keep alive
       while (this.isRunning) {

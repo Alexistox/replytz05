@@ -627,6 +627,16 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.ok(labeledLoose, 'tin có nhãn thiếu tên vẫn parse khi requireName false');
   assert.strictEqual(labeledLoose.accountNumber, '0123456789');
   assert.strictEqual(labeledLoose.accountName, '');
+  const liveNoName = '0123456789\nMB Bank\n150000';
+  assert.strictEqual(Utils.parseTransferInfoForVietQr(liveNoName), null);
+  const liveLoose = Utils.parseTransferInfoForVietQr(liveNoName, { requireName: false });
+  assert.ok(liveLoose && liveLoose.accountNumber === '0123456789' && liveLoose.bankCode === '970422');
+  assert.ok(!liveLoose.accountName);
+  const labeledNoName = 'STK: 0123456789\nNgân hàng: MB Bank\n150000';
+  assert.strictEqual(Utils.parseTransferInfoForVietQr(labeledNoName), null);
+  const labeledLiveLoose = Utils.parseTransferInfoForVietQr(labeledNoName, { requireName: false });
+  assert.ok(labeledLiveLoose && labeledLiveLoose.accountNumber === '0123456789' && labeledLiveLoose.bankCode === '970422');
+  assert.ok(!labeledLiveLoose.accountName);
 }
 {
   const gap = 5 * 60 * 1000;
@@ -1354,6 +1364,7 @@ Utils.saveSettings = () => true;
   }));
   burstBot.settings.pic3Settings['-1001'][0].counter = 8;
   burstBot.processedMessages = new Map();
+  burstBot.picLinks = [];
   burstBot.client.sendFile = async (to, o) => {
     sentAgain.push({ to, caption: o.caption });
     return { id: 900 + sentAgain.length };
@@ -1361,6 +1372,21 @@ Utils.saveSettings = () => true;
   await burstBot.checkPicFwdMessage('pic3', history[8]);
   assert.strictEqual(sentAgain.length, 1, 'sau khi khởi động lại không gửi lại ảnh đã forward');
   assert.strictEqual(sentAgain[0].caption, `${history[8].message}\n#9`);
+  burstBot.settings.pic3Settings['-1001'][0].sent = history.slice(0, 8).map((m, i) => ({
+    seq: i + 1,
+    sourceGroupId: '-1001',
+    sourceMessageId: m.id,
+    destMessageId: 800 + i,
+  }));
+  burstBot.processedMessages = new Map();
+  burstBot.picLinks = [{ sourceGroupId: '-1001', sourceMessageId: history[8].id }];
+  const sentLinked = [];
+  burstBot.client.sendFile = async (to, o) => {
+    sentLinked.push({ to, caption: o.caption });
+    return { id: 950 + sentLinked.length };
+  };
+  await burstBot.checkPicFwdMessage('pic3', history[8]);
+  assert.strictEqual(sentLinked.length, 0, 'ảnh đã có trong picLinks không gửi lại dù rule.sent thiếu');
   const restartDeadline = Date.now() + 14000;
   while (burstBot.picFwdBurstResweeps?.size && Date.now() < restartDeadline) {
     await new Promise((r) => setTimeout(r, 40));
@@ -1801,6 +1827,16 @@ Utils.saveSettings = () => true;
     bot.buildPic5FwdCaption('', '', 6, '', { account: '0123 456 789' }),
     'STK: 0123456789\n#6',
     'Pic5 thiếu tên thì chỉ thêm STK'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('', '', 7, '', { accountNumber: '0987654321', accountName: 'TRAN THI B' }),
+    'STK: 0987654321\nTên: TRAN THI B\n#7',
+    'Pic5 đọc accountNumber/accountName'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('30000', '', 8, 'Napas247', { account: '0123456789' }),
+    '30000\nSTK: 0123456789\nNapas247\n#8',
+    'Pic5 không có tên vẫn tạo caption gửi'
   );
 }
 
