@@ -213,6 +213,45 @@ class Utils {
     return false;
   }
 
+  /**
+   * Ảnh hoặc video trên tin GramJS.
+   * Nhận MessageMediaPhoto, document image/*, document video/* (kể cả DocumentAttributeVideo).
+   * Bỏ sticker và audio/voice.
+   * @returns {'photo'|'video'|null}
+   */
+  static getZMediaKind(message) {
+    if (!message || !message.media) return null;
+    const media = message.media;
+    if (media.className === 'MessageMediaPhoto') return 'photo';
+    if (media.className !== 'MessageMediaDocument' || !media.document) return null;
+
+    const doc = media.document;
+    const mime = String(doc.mimeType || '').toLowerCase();
+    const attrs = Array.isArray(doc.attributes) ? doc.attributes : [];
+    const attrName = (a) => (a && (a.className || (a.constructor && a.constructor.name))) || '';
+    if (attrs.some((a) => attrName(a) === 'DocumentAttributeSticker')) return null;
+    if (attrs.some((a) => attrName(a) === 'DocumentAttributeAudio')) return null;
+
+    if (mime.startsWith('image/')) return 'photo';
+    const isVideo = attrs.some((a) => attrName(a) === 'DocumentAttributeVideo');
+    if (mime.startsWith('video/') || isVideo) return 'video';
+    return null;
+  }
+
+  /** Đuôi file khi lưu slot /z */
+  static zMediaFileExtension(message, kind) {
+    const mime = String(message?.media?.document?.mimeType || '').toLowerCase();
+    if (kind === 'photo') {
+      if (mime.includes('png')) return 'png';
+      if (mime.includes('webp')) return 'webp';
+      if (mime.includes('gif')) return 'gif';
+      return 'jpg';
+    }
+    if (mime.includes('webm')) return 'webm';
+    if (mime.includes('quicktime')) return 'mov';
+    return 'mp4';
+  }
+
   // Kiểm tra user match với target (username, user ID, hoặc self/me = tài khoản bot)
   static isTargetUser(sender, targetUser, botUser = null) {
     if (!sender || !targetUser) return false;
@@ -1249,12 +1288,14 @@ class Utils {
       rule.counterDate = Utils.vnDateKey(now);
       delete rule.sent;
       delete rule.freeSeqs;
+      delete rule.seqForceNext;
     }
   }
 
   /** Số tiếp theo: số nhỏ nhất đang trống (do tin bị xoá), nếu không có thì nối tiếp số lớn nhất. */
   static nextPicFwdSeq(rule, now = Date.now()) {
     if (rule && (!rule.counterDate || rule.counterDate === Utils.vnDateKey(now))) {
+      if (rule.seqForceNext) return Utils.picFwdCounterToday(rule, now) + 1;
       const free = (Array.isArray(rule.freeSeqs) ? rule.freeSeqs : []).filter((n) => Number.isInteger(n) && n > 0);
       if (free.length) return Math.min(...free);
     }
@@ -1273,6 +1314,7 @@ class Utils {
     rule.counterDate = Utils.vnDateKey(now);
     delete rule.freeSeqs;
     delete rule.sent;
+    delete rule.seqForceNext;
     return true;
   }
 
@@ -1285,13 +1327,17 @@ class Utils {
       rule.counter = Math.max(Number(rule.counter) || 0, seq);
     }
     rule.counterDate = Utils.vnDateKey(now);
+    delete rule.seqForceNext;
   }
 
   /** Ghi tin đã gửi (trong ngày) để biết số nào được giải phóng khi tin bị xoá. */
   static recordPicFwdSent(rule, entry, now = Date.now()) {
     Utils.rollPicFwdDay(rule, now);
     if (!Array.isArray(rule.sent)) rule.sent = [];
-    rule.sent = rule.sent.filter((e) => e.seq !== entry.seq && e.destMessageId !== entry.destMessageId);
+    rule.sent = rule.sent.filter((e) => {
+      if (e.manual) return true;
+      return e.seq !== entry.seq && e.destMessageId !== entry.destMessageId;
+    });
     rule.sent.push({
       seq: entry.seq,
       destMessageId: entry.destMessageId,
@@ -1301,6 +1347,99 @@ class Utils {
     if (rule.sent.length > 2000) rule.sent = rule.sent.slice(-2000);
   }
 
+  /** `#N` ở cuối tin, đúng dạng bot ghi. `#` giữa câu không tính. */
+  static parsePicFwdSeqTail(text) {
+    const match = String(text || '').trim().match(/(?:^|\n)#(\d+)\s*$/);
+    if (!match) return null;
+    const seq = Number(match[1]);
+    return Number.isInteger(seq) && seq >= 1 ? seq : null;
+  }
+
+  static picFwdSeqHeld(rule, seq, except = null) {
+    return (Array.isArray(rule && rule.sent) ? rule.sent : []).some(
+      (entry) => entry !== except && Number(entry.seq) === Number(seq)
+    );
+  }
+
+  static freePicFwdSeq(rule, seq) {
+    if (!rule || !Number.isInteger(seq) || seq < 1) return;
+    if (Utils.picFwdSeqHeld(rule, seq)) return;
+    const free = new Set(Array.isArray(rule.freeSeqs) ? rule.freeSeqs : []);
+    free.add(seq);
+    rule.freeSeqs = Array.from(free).filter((n) => n <= (Number(rule.counter) || 0)).sort((a, b) => a - b);
+    if (!rule.freeSeqs.length) delete rule.freeSeqs;
+    if (!Utils.picFwdSeqHeld(rule, Number(rule.counter) || 0)) delete rule.seqForceNext;
+  }
+
+  static findPicFwdNumberedEntry(rule, chatId, messageId) {
+    if (!rule || !Array.isArray(rule.sent) || chatId == null || messageId == null) return null;
+    const id = Number(messageId);
+    return rule.sent.find((entry) => {
+      if (entry.manual) {
+        return Utils.samePicGroup(entry.groupId, chatId) && Number(entry.messageId) === id;
+      }
+      return Number(entry.destMessageId) === id && Utils.samePicGroup(rule.destGroupId, chatId);
+    }) || null;
+  }
+
+  /**
+   * Tài khoản bot thêm hoặc sửa `#n` trên một tin.
+   * `n` lớn hơn số lớn nhất: tin tiếp theo là n+1, các số bị nhảy qua không thành chỗ trống.
+   * `n` nằm trong dãy: ghi số mới, giải phóng số cũ nếu không còn tin giữ, rồi lấp chỗ trống.
+   */
+  static notePicFwdManualSeq(rule, { seq, chatId, messageId }, now = Date.now()) {
+    if (!rule || !Number.isInteger(seq) || seq < 1) return null;
+    Utils.rollPicFwdDay(rule, now);
+    if (!Array.isArray(rule.sent)) rule.sent = [];
+    rule.counterDate = Utils.vnDateKey(now);
+    const existing = Utils.findPicFwdNumberedEntry(rule, chatId, messageId);
+    const previous = existing && Number(existing.seq) > 0 ? Number(existing.seq) : null;
+    if (existing && previous === seq) return { seq, previous, jumped: false, changed: false };
+
+    const counter = Number(rule.counter) || 0;
+    const jumped = seq > counter;
+    if (existing) existing.seq = seq;
+    else {
+      rule.sent.push({
+        seq,
+        manual: true,
+        groupId: String(chatId),
+        messageId: Number(messageId),
+      });
+    }
+    if (rule.sent.length > 2000) rule.sent = rule.sent.slice(-2000);
+
+    if (jumped) {
+      rule.counter = seq;
+      rule.seqForceNext = true;
+      if (Array.isArray(rule.freeSeqs)) {
+        rule.freeSeqs = rule.freeSeqs.filter((n) => n <= counter);
+        if (!rule.freeSeqs.length) delete rule.freeSeqs;
+      }
+    } else {
+      delete rule.seqForceNext;
+      if (Array.isArray(rule.freeSeqs)) {
+        rule.freeSeqs = rule.freeSeqs.filter((n) => n !== seq);
+        if (!rule.freeSeqs.length) delete rule.freeSeqs;
+      }
+    }
+    if (previous && previous !== seq) Utils.freePicFwdSeq(rule, previous);
+    return { seq, previous, jumped, changed: true };
+  }
+
+  /** Xoá `#` khỏi tin nhưng giữ tin: bỏ số khỏi nhật ký để tin sau lấp. */
+  static clearPicFwdManualSeq(rule, chatId, messageId, now = Date.now()) {
+    if (!rule || !Array.isArray(rule.sent)) return null;
+    if (rule.counterDate && rule.counterDate !== Utils.vnDateKey(now)) return null;
+    const entry = Utils.findPicFwdNumberedEntry(rule, chatId, messageId);
+    if (!entry || !(Number(entry.seq) > 0)) return null;
+    const freed = { ...entry };
+    if (entry.manual) rule.sent = rule.sent.filter((item) => item !== entry);
+    else entry.seq = null;
+    Utils.freePicFwdSeq(rule, Number(freed.seq));
+    return freed;
+  }
+
   /** Tin có entry khớp `match(entry)` bị xoá: bỏ khỏi nhật ký, giải phóng số. Trả về entry hoặc null. */
   static releasePicFwdSeq(rule, match, now = Date.now()) {
     if (!rule || !Array.isArray(rule.sent)) return null;
@@ -1308,9 +1447,7 @@ class Utils {
     const entry = rule.sent.find(match);
     if (!entry) return null;
     rule.sent = rule.sent.filter((e) => e !== entry);
-    const free = new Set(Array.isArray(rule.freeSeqs) ? rule.freeSeqs : []);
-    free.add(entry.seq);
-    rule.freeSeqs = Array.from(free).sort((a, b) => a - b);
+    Utils.freePicFwdSeq(rule, Number(entry.seq));
     return entry;
   }
 
@@ -1880,9 +2017,10 @@ class Utils {
       MBV: 'MBV', MBVBANK: 'MBV', OCEANBANK: 'MBV', OCEAN: 'MBV', DAIDUONG: 'MBV',
       MODERNBANK: 'MBV', HIENDAI: 'MBV', VIETNAMHIENDAI: 'MBV',
       TECOMBANK: 'TECHCOMBANK', TECKCOMBANK: 'TECHCOMBANK', TECHOMBANK: 'TECHCOMBANK',
+      BIDVVNVX: 'BIDV', ZALOPAY: 'ZALOPAY', ZALO: 'ZALOPAY', MOMO: 'MOMO', VIMOMO: 'MOMO',
     };
     if (alias[b]) return alias[b];
-    const canon = ['VIETCOMBANK','TECHCOMBANK','VIETINBANK','SACOMBANK','AGRIBANK','MBBANK','MBV','VPBANK','TPBANK','LPBANK','HDBANK','EXIMBANK','SEABANK','NAMABANK','BACABANK','BIDV','ACB','VIB','SHB','OCB','MSB','SCB','ABBANK','PVCOMBANK','BVBANK','KIENLONGBANK','VIETBANK','OCEANBANK','GPBANK','CBBANK','COOPBANK'];
+    const canon = ['VIETCOMBANK','TECHCOMBANK','VIETINBANK','SACOMBANK','AGRIBANK','MBBANK','MBV','VPBANK','TPBANK','LPBANK','HDBANK','EXIMBANK','SEABANK','NAMABANK','BACABANK','BIDV','ACB','VIB','SHB','OCB','MSB','SCB','ABBANK','PVCOMBANK','BVBANK','KIENLONGBANK','VIETBANK','OCEANBANK','GPBANK','CBBANK','COOPBANK','ZALOPAY','MOMO'];
     const hit = canon.find((c) => b.includes(c));
     if (hit) return hit;
     const key = Object.keys(alias).find((k) => k.length >= 3 && b.includes(k));
@@ -2021,6 +2159,7 @@ class Utils {
     '970427': 'VIETABANK', '970444': 'CBBANK', '970406': 'DONGABANK', '970408': 'GPBANK',
     '970424': 'SHINHAN', '970457': 'WOORI', '970458': 'UOB', '970421': 'VRB',
     '970434': 'INDOVINA', '970456': 'IBK', '546034': 'CAKE', '546035': 'UBANK', '963388': 'TIMO',
+    '971101': 'ZALOPAY', '971025': 'MOMO',
   };
 
   static parseEmvTlv(str) {
@@ -2104,6 +2243,26 @@ class Utils {
   /** QR đã decode đủ để tạo VietQR / bỏ classify (có STK + bank/bin). */
   static isDecodedVietQrEnough(qr) {
     return Boolean(qr && qr.account && (qr.bank || qr.bin));
+  }
+
+  /**
+   * Tên trên payload QR đôi khi chỉ là mã ngân hàng (TCB, VCB), không phải tên chủ TK.
+   * Tên như vậy không được in lên VietQR và không được bỏ qua bước đọc tên từ ảnh.
+   */
+  static isWeakAccountName(name, bank) {
+    const compact = Utils.normalizeVnName(name).replace(/\s+/g, '');
+    if (!compact || compact.length < 3) return true;
+    const banks = new Set(Object.values(Utils.VIETQR_BANKS || {}));
+    // Chỉ nhận đúng tên hoặc mã ngân hàng, không loại tên người chỉ vì có chứa TCB/ACB.
+    const aliases = new Set([
+      'VCB', 'MB', 'MBB', 'QUANDOI', 'TCB', 'CTG', 'CONGTHUONG', 'STB', 'VPB', 'TPB',
+      'AGB', 'LPB', 'LIENVIETPOSTBANK', 'LIENVIET', 'HDB', 'EIB', 'SEA', 'NAB', 'BAB',
+      'VIETCAPITALBANK', 'ACB', 'BIDV',
+    ]);
+    const label = compact.replace(/^(NGANHANG|NH)/, '') || compact;
+    if (banks.has(compact) || banks.has(label) || aliases.has(compact) || aliases.has(label)) return true;
+    const bankCompact = Utils.normalizeVnBank(bank).replace(/\s+/g, '');
+    return Boolean(bankCompact && (compact === bankCompact || label === bankCompact));
   }
 
   /** Gộp thông tin QR: số tiền ưu tiên caption, STK/ngân hàng ưu tiên mã QR, tên lấy từ AI. Luôn trả object. */
@@ -2222,7 +2381,7 @@ class Utils {
     for (const batch of Utils.groupPicQrBatches(recs, gapMs == null ? Utils.picQrBatchGapMs() : gapMs)) {
       if (!batch.some((r) => Utils.picLinkReturned(r))) continue;
       for (const r of batch) {
-        if (!Utils.picLinkReturned(r) && !r.remindedAt) missing.push(r);
+        if (!r.destWithdrawn && !Utils.picLinkReturned(r) && !r.remindedAt) missing.push(r);
       }
     }
     return missing;
@@ -2236,6 +2395,7 @@ class Utils {
       (r) =>
         r &&
         !r.billedAt &&
+        !r.destWithdrawn &&
         r.info &&
         now - (r.createdAt || 0) < maxAgeMs &&
         aIds.includes(String(r.sourceGroupId)) &&
@@ -2922,7 +3082,9 @@ class Utils {
     const rules = [
       [/vietcombank|\bvcb\b/, 'Vietcombank'],
       [/vietinbank|\bvietin\b|\bctg\b/, 'VietinBank'],
-      [/\bbidv\b/, 'BIDV'],
+      [/bidvvnvx|\bbidv\b/, 'BIDV'],
+      [/zalopay|\bzalo\b/, 'ZaloPay'],
+      [/\bmomo\b|mo\s*mo/, 'MoMo'],
       [/agribank/, 'Agribank'],
       [/techcombank|tecombank|teckcombank|techombank|\btcb\b/, 'Techcombank'],
       [/\bmbv\b|mbv\s*bank|modern\s*bank|viet\s*nam\s*hien\s*dai|hien\s*dai|ocean\s*bank|oceanbank/, 'MBV'],
@@ -3293,8 +3455,8 @@ class Utils {
 
   // ================== PIC5 VietQR (img.vietqr.io) ==================
 
-  static parseTransferInfoForVietQr(text) {
-    return VietQrLib.parseTransferInfo(text);
+  static parseTransferInfoForVietQr(text, opts) {
+    return VietQrLib.parseTransferInfo(text, opts);
   }
 
   static findVietQrBankCode(bankNameOrCode) {
