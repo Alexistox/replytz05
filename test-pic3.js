@@ -43,6 +43,16 @@ assert.ok(Utils.parsePic3Ids('1,x y').error);
 assert.strictEqual(Utils.getPicFwdRulesForGroup({ pic4Settings: { '-1001234': [{ id: 'r' }] } }, 'pic4Settings', '-1234').length, 1);
 assert.strictEqual(Utils.getPicFwdRulesForGroup({ pic4Settings: {} }, 'pic4Settings', '-1').length, 0);
 assert.strictEqual(typeof Utils.classifyVnTransferBillOpenAI, 'function');
+assert.strictEqual(Utils.isWeakAccountName('TCB', 'TECHCOMBANK'), true);
+assert.strictEqual(Utils.isWeakAccountName('VCB', 'VIETCOMBANK'), true);
+assert.strictEqual(Utils.isWeakAccountName('', 'VIETCOMBANK'), true);
+assert.strictEqual(Utils.isWeakAccountName('HOANG THI KIM VAN', 'TECHCOMBANK'), false);
+assert.strictEqual(Utils.isWeakAccountName('LUU THI THUONG', 'VIETCOMBANK'), false);
+assert.strictEqual(Utils.isWeakAccountName('NGUYEN TCB ANH', 'TECHCOMBANK'), false);
+assert.strictEqual(Utils.isWeakAccountName('TRAN ACB', 'ACB'), false);
+assert.strictEqual(Utils.isWeakAccountName('SEA', 'SEABANK'), true);
+assert.strictEqual(Utils.isWeakAccountName('NH TCB', 'TECHCOMBANK'), true);
+assert.strictEqual(Utils.isWeakAccountName('NAB', 'NAMABANK'), true);
 
 const tbl = Utils.formatTable(
   [{ title: '#', max: 3 }, { title: 'Tên', max: 8 }],
@@ -160,6 +170,15 @@ const recs = [
   { sourceGroupId: '-1001', destGroupId: '-1002', info: {}, createdAt: Date.now() - 4 * 86400000 },
 ];
 assert.strictEqual(Utils.getLinkedPicQrRecords(recs, '-1002', '-1001').length, 1);
+assert.strictEqual(
+  Utils.getLinkedPicQrRecords(
+    [{ sourceGroupId: '-1001', destGroupId: '-1002', info: {}, createdAt: Date.now(), destWithdrawn: true }],
+    '-1002',
+    '-1001'
+  ).length,
+  0,
+  'QR Pic5 đã xoá tạm thì không khớp bill Pic4'
+);
 
 assert.strictEqual(typeof require('telegram/events/EditedMessage').EditedMessage, 'function');
 
@@ -541,12 +560,48 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(Utils.findVietQrBankCode('tcb bank'), '970407');
   assert.strictEqual(Utils.findVietQrBankCode('vcb bank'), '970436');
   assert.strictEqual(Utils.findVietQrBankCode('msb bank'), '970426');
+  assert.strictEqual(Utils.findVietQrBankCode('Ngân hàng MSB'), '970426');
+  assert.strictEqual(Utils.findVietQrBankCode('Zalopay'), '971101');
+  assert.strictEqual(Utils.findVietQrBankCode('ZaloPay'), '971101');
+  assert.strictEqual(Utils.findVietQrBankCode('Zalo Pay'), '971101');
+  assert.strictEqual(Utils.findVietQrBankCode('BIDVVNVX'), '970418');
+  assert.strictEqual(Utils.findVietQrBankCode('BIDV'), '970418');
+  assert.strictEqual(Utils.findVietQrBankCode('MoMo'), '971025');
+  assert.strictEqual(Utils.findVietQrBankCode('MOMO'), '971025');
+  assert.strictEqual(Utils.findVietQrBankCode('Mo Mo'), '971025');
+  assert.strictEqual(Utils.findVietQrBankCode('Ví MoMo'), '971025');
+  assert.strictEqual(Utils.findVietQrBankCode('MoMo Bank'), '971025');
   const vibMsg = Utils.parseTransferInfoForVietQr('vib bank\n719890610\nNGUYEN BA QUANG\n53000');
   assert.ok(vibMsg, 'tin VIB không nhãn phải parse được');
   assert.strictEqual(vibMsg.bankCode, '970441');
   assert.strictEqual(vibMsg.accountNumber, '719890610');
   assert.strictEqual(vibMsg.accountName, 'NGUYEN BA QUANG');
   assert.strictEqual(vibMsg.amount, 53000);
+  const samples = [
+    ['tecombank\n2526768888\nphùng thị hoa\n53000', '970407', '2526768888', 'PHUNG THI HOA', 53000],
+    ['MBV\n02442009\nNguyễn Quỳnh Chi\n57000', '970414', '02442009', 'NGUYEN QUYNH CHI', 57000],
+    ['vib bank\n719890610\nNGUYEN BA QUANG\n53000', '970441', '719890610', 'NGUYEN BA QUANG', 53000],
+    ['Zalopay\n0968799023\nTRAN MINH QUAN\n53200', '971101', '0968799023', 'TRAN MINH QUAN', 53200],
+    ['Ngân hàng MSB\n88898018384850\nLAM HOANG HAN\n57000', '970426', '88898018384850', 'LAM HOANG HAN', 57000],
+    ['BIDVVNVX\n6503104680\nVi Thị Hà\n60000', '970418', '6503104680', 'VI THI HA', 60000],
+    ['VIB Bank\n003334340\nNGUYEN MINH KHA\n50000', '970441', '003334340', 'NGUYEN MINH KHA', 50000],
+    ['MoMo\n0968799023\nTRAN MINH QUAN\n53200', '971025', '0968799023', 'TRAN MINH QUAN', 53200],
+    ['Ví MoMo\n0901234567\nNGUYEN VAN A\n50000', '971025', '0901234567', 'NGUYEN VAN A', 50000],
+  ];
+  for (const [text, bankCode, account, name, amount] of samples) {
+    const parsed = Utils.parseTransferInfoForVietQr(text);
+    assert.ok(parsed, `phải parse được: ${text.split('\n')[0]}`);
+    assert.strictEqual(parsed.bankCode, bankCode);
+    assert.strictEqual(parsed.accountNumber, account);
+    assert.strictEqual(parsed.accountName, name);
+    assert.strictEqual(parsed.amount, amount);
+  }
+  assert.strictEqual(Utils.normalizeVnBank('Zalopay'), 'ZALOPAY');
+  assert.strictEqual(Utils.normalizeVnBank('MoMo'), 'MOMO');
+  assert.strictEqual(Utils.normalizeVnBank('Ví MoMo'), 'MOMO');
+  assert.strictEqual(Utils.matchBankName('momo'), 'MoMo');
+  assert.strictEqual(Utils.VIETQR_BANKS['971025'], 'MOMO');
+  assert.strictEqual(Utils.normalizeVnBank('BIDVVNVX'), 'BIDV');
   assert.strictEqual(Utils.normalizeVnBank('MBV'), 'MBV');
   assert.strictEqual(Utils.normalizeVnBank('OceanBank'), 'MBV');
   assert.strictEqual(Utils.normalizeVnBank('MB Bank'), 'MBBANK');
@@ -560,6 +615,28 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   const parsed = Utils.parseTransferInfoForVietQr('STK 0123456789\nNgân hàng MB Bank\nTên NGUYEN VAN A\n150000');
   assert.ok(parsed && parsed.bankCode === '970422');
   assert.ok(parsed.amount === 150000 || parsed.amount > 0);
+  const noName = 'vib bank\n719890610\n53000';
+  assert.strictEqual(Utils.parseTransferInfoForVietQr(noName), null, 'mặc định vẫn cần tên chủ tài khoản');
+  const loose = Utils.parseTransferInfoForVietQr(noName, { requireName: false });
+  assert.ok(loose, 'Pic5 parse được khi thiếu tên');
+  assert.strictEqual(loose.accountNumber, '719890610');
+  assert.strictEqual(loose.bankCode, '970441');
+  assert.strictEqual(loose.accountName, '');
+  assert.strictEqual(loose.amount, 53000);
+  const labeledLoose = Utils.parseTransferInfoForVietQr('STK 0123456789\nNgân hàng MB Bank\n150000', { requireName: false });
+  assert.ok(labeledLoose, 'tin có nhãn thiếu tên vẫn parse khi requireName false');
+  assert.strictEqual(labeledLoose.accountNumber, '0123456789');
+  assert.strictEqual(labeledLoose.accountName, '');
+  const liveNoName = '0123456789\nMB Bank\n150000';
+  assert.strictEqual(Utils.parseTransferInfoForVietQr(liveNoName), null);
+  const liveLoose = Utils.parseTransferInfoForVietQr(liveNoName, { requireName: false });
+  assert.ok(liveLoose && liveLoose.accountNumber === '0123456789' && liveLoose.bankCode === '970422');
+  assert.ok(!liveLoose.accountName);
+  const labeledNoName = 'STK: 0123456789\nNgân hàng: MB Bank\n150000';
+  assert.strictEqual(Utils.parseTransferInfoForVietQr(labeledNoName), null);
+  const labeledLiveLoose = Utils.parseTransferInfoForVietQr(labeledNoName, { requireName: false });
+  assert.ok(labeledLiveLoose && labeledLiveLoose.accountNumber === '0123456789' && labeledLiveLoose.bankCode === '970422');
+  assert.ok(!labeledLiveLoose.accountName);
 }
 {
   const gap = 5 * 60 * 1000;
@@ -803,6 +880,425 @@ Utils.saveSettings = () => true;
 }
 
 {
+  const reactsOf = (rows, emoticon) => rows.filter((r) => r.reaction && r.reaction.some((x) => x.emoticon === emoticon));
+  const waitReact = async (bot) => {
+    for (let i = 0; i < 40; i += 1) {
+      if (!bot.reactQueueRunning && !(bot.reactQueue && bot.reactQueue.length)) return;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+  const sent = [];
+  const bot = Object.assign(new T(), {
+    reactGapMs: 0,
+    reactReadRetryMs: 0,
+    client: {
+      getInputEntity: async () => ({}),
+      invoke: async (r) => {
+        sent.push(r);
+        if (r && r.id && !r.reaction) {
+          return {
+            updates: [{
+              msgId: 77,
+              reactions: {
+                results: [{ chosenOrder: 0, reaction: { emoticon: '❤️' } }],
+              },
+            }],
+          };
+        }
+      },
+    },
+  });
+  await bot.reactHeart(-1001, 77, '❤');
+  await waitReact(bot);
+  assert.strictEqual(reactsOf(sent, '❤').length, 0, 'tin đã có tim thì không gửi lại để khỏi rút tim');
+
+  sent.length = 0;
+  bot.client.invoke = async (r) => {
+    sent.push(r);
+    if (r && r.id && !r.reaction) {
+      return {
+        updates: [{
+          msgId: 78,
+          reactions: {
+            results: [{ chosenOrder: 0, reaction: { emoticon: '❤' } }],
+          },
+        }],
+      };
+    }
+    if (r.reaction && r.reaction.length > 1) {
+      const err = new Error('PREMIUM_ACCOUNT_REQUIRED');
+      throw err;
+    }
+  };
+  await bot.reactHeart(-1001, 78, '👌');
+  await waitReact(bot);
+  assert.strictEqual(
+    sent.filter((r) => r.reaction && r.reaction.length === 1 && r.reaction[0].emoticon === '👌').length,
+    0,
+    'không đè OK lên tim khi tài khoản chỉ giữ một react'
+  );
+
+  sent.length = 0;
+  bot.client.invoke = async (r) => {
+    sent.push(r);
+    if (r && r.id && !r.reaction) throw new Error('read failed');
+  };
+  await bot.reactHeart(-1001, 79, '❤');
+  await waitReact(bot);
+  assert.strictEqual(
+    sent.filter((r) => r.reaction).length,
+    0,
+    'không gửi reaction mới khi chưa đọc được react hiện có'
+  );
+}
+
+{
+  const edits5 = [];
+  const deleted = [];
+  let nextDest = 500;
+  const origDecode = Utils.decodeVietQr;
+  const origBuild = Utils.buildVietQrPng;
+  const origSaveLinks = Utils.savePicLinks;
+  Utils.savePicLinks = () => {};
+  Utils.decodeVietQr = () => ({
+    account: '0123456789',
+    bank: 'MBBANK',
+    bin: '970422',
+    name: 'NGUYEN VAN A',
+    amount: null,
+  });
+  Utils.buildVietQrPng = async (info) => ({
+    ok: true,
+    buffer: Buffer.from(`qr-${info.amount || 0}-${info.account || ''}`),
+    info: {
+      account: info.account,
+      name: info.name || null,
+      bank: info.bank || null,
+      bin: info.bin || null,
+      amount: info.amount || null,
+    },
+  });
+  const bot = Object.assign(new T(), {
+    settings: {},
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async () => ({ id: ++nextDest }),
+      editMessage: async (to, o) => { edits5.push({ to, message: o.message, text: o.text, file: Boolean(o.file) }); },
+      deleteMessages: async (to, ids) => { deleted.push({ to: String(to), ids }); },
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await bot.handlePicFwdCommand('pic5', ['on', '-1001', '-1002', '555'], 'c', 1);
+  const photo = (id, caption) => ({
+    id,
+    message: caption,
+    media: { className: 'MessageMediaPhoto' },
+    chatId: -1001,
+  });
+  await bot.checkPicFwdMessage('pic5', photo(11, '50k'));
+  assert.strictEqual(bot.settings.pic5Settings['-1001'][0].sent[0].destMessageId, 501);
+  const firstDest = 501;
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '80k') });
+  assert.strictEqual(edits5.length, 1, 'sửa caption nhóm A thì sửa tin nhóm B');
+  assert.strictEqual(edits5[0].to, '-1002');
+  assert.strictEqual(edits5[0].message, firstDest);
+  assert.strictEqual(edits5[0].file, true, 'Pic5 sửa lại ảnh VietQR');
+  assert.ok(String(edits5[0].text).includes('80k'), edits5[0].text);
+  assert.ok(String(edits5[0].text).includes('#1'), edits5[0].text);
+  const link = bot.picLinks.find((r) => r.destMessageId === firstDest);
+  if (link) assert.strictEqual(link.info.amount, 80000);
+
+  const builtNames = [];
+  Utils.buildVietQrPng = async (info) => {
+    builtNames.push(info.name || null);
+    return {
+      ok: true,
+      buffer: Buffer.from(`qr-${info.amount || 0}-${info.name || ''}`),
+      info: {
+        account: info.account,
+        name: info.name || null,
+        bank: info.bank || null,
+        bin: info.bin || null,
+        amount: info.amount || null,
+      },
+    };
+  };
+  Utils.decodeVietQr = () => ({
+    account: '0123456789',
+    bank: 'MBBANK',
+    bin: '970422',
+    name: null,
+    amount: null,
+  });
+  bot.picLinks = [{
+    ruleId: bot.settings.pic5Settings['-1001'][0].id,
+    destMessageId: firstDest,
+    sourceMessageId: 11,
+    sourceGroupId: '-1001',
+    seq: 1,
+    info: { account: '0123456789', name: 'NGUYEN VAN A', bank: 'MBBANK', bin: '970422', amount: 80000 },
+  }];
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '90k') });
+  assert.strictEqual(builtNames.at(-1), 'NGUYEN VAN A', 'sửa tin vẫn giữ tên đã lưu khi QR mới không có tên');
+  assert.strictEqual(bot.picLinks[0].info.amount, 90000);
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '') });
+  assert.strictEqual(bot.picLinks[0].info.name, 'NGUYEN VAN A');
+  assert.strictEqual(bot.picLinks[0].info.amount, 90000, 'caption trống thì giữ số tiền cũ');
+  Utils.decodeVietQr = () => ({
+    account: '0123456789',
+    bank: 'MBBANK',
+    bin: '970422',
+    name: null,
+    amount: 120000,
+  });
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '') });
+  assert.strictEqual(bot.picLinks[0].info.amount, 120000, 'caption trống vẫn lấy số tiền trên QR mới');
+  Utils.decodeVietQr = () => ({
+    account: '0123456789',
+    bank: 'MBBANK',
+    bin: '970422',
+    name: null,
+    amount: null,
+  });
+
+  const builtAfterAccountChange = [];
+  Utils.buildVietQrPng = async (info) => {
+    builtAfterAccountChange.push({ name: info.name || null, bank: info.bank || null, bin: info.bin || null, account: info.account });
+    return {
+      ok: true,
+      buffer: Buffer.from(`qr-${info.account || ''}`),
+      info: {
+        account: info.account,
+        name: info.name || null,
+        bank: info.bank || null,
+        bin: info.bin || null,
+        amount: info.amount || null,
+      },
+    };
+  };
+  Utils.decodeVietQr = () => ({
+    account: '0987654321',
+    bank: null,
+    bin: null,
+    name: null,
+    amount: null,
+  });
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '') });
+  assert.strictEqual(bot.picLinks[0].info.account, '0987654321');
+  assert.strictEqual(bot.picLinks[0].info.name, null, 'đổi số tài khoản thì không giữ tên cũ');
+  assert.strictEqual(bot.picLinks[0].info.bank, null, 'đổi số tài khoản thì không giữ ngân hàng cũ');
+  assert.strictEqual(bot.picLinks[0].info.bin, null, 'đổi số tài khoản thì không giữ bin cũ');
+  if (builtAfterAccountChange.length) {
+    assert.strictEqual(builtAfterAccountChange.at(-1).name, null);
+    assert.strictEqual(builtAfterAccountChange.at(-1).bank, null);
+  }
+  assert.ok(
+    deleted.some((row) => row.to === '-1002' && row.ids.includes(firstDest)),
+    'đổi STK mà thiếu ngân hàng thì xoá QR cũ, không để ảnh thanh toán tài khoản trước'
+  );
+  await bot.handlePicFwdDeleted('-1002', [firstDest]);
+  const kept = bot.settings.pic5Settings['-1001'][0];
+  assert.ok(
+    kept.sent.some((e) => e.sourceMessageId === 11 && e.seq === 1 && e.destMessageId === firstDest),
+    'bot tự xoá QR thì vẫn giữ #N và liên kết tin gốc'
+  );
+  assert.ok(!(kept.freeSeqs || []).includes(1), 'số #1 chưa được giải phóng khi tin gốc còn');
+  assert.ok(bot.picLinks.some((r) => r.sourceMessageId === 11 && r.destWithdrawn), 'liên kết QR vẫn còn sau khi xoá ảnh cũ');
+  Utils.decodeVietQr = () => ({
+    account: '0987654321',
+    bank: 'MBBANK',
+    bin: '970422',
+    name: 'TRAN THI B',
+    amount: 90000,
+  });
+  bot.picFwdPending.set('late', { rule: kept, destMessageId: firstDest, destGroupId: '-1002', seq: 1, kindKey: 'pic5' });
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '90k') });
+  const restored = kept.sent.find((e) => e.sourceMessageId === 11);
+  assert.ok(restored && restored.destMessageId !== firstDest, 'sửa lại đủ ngân hàng thì gửi QR mới, giữ #N');
+  assert.strictEqual(bot.picFwdPending.get('late').destMessageId, restored.destMessageId, 'số tiền muộn phải sửa QR mới');
+  assert.strictEqual(restored.seq, 1);
+  assert.ok(bot.picLinks.some((r) => r.sourceMessageId === 11 && r.destMessageId === restored.destMessageId && !r.destWithdrawn));
+  Utils.decodeVietQr = () => ({
+    account: '0123456789',
+    bank: 'MBBANK',
+    bin: '970422',
+    name: null,
+    amount: null,
+  });
+  Utils.buildVietQrPng = async (info) => {
+    builtNames.push(info.name || null);
+    return {
+      ok: true,
+      buffer: Buffer.from(`qr-${info.amount || 0}-${info.name || ''}`),
+      info: {
+        account: info.account,
+        name: info.name || null,
+        bank: info.bank || null,
+        bin: info.bin || null,
+        amount: info.amount || null,
+      },
+    };
+  };
+
+  bot.picFwdPending.clear();
+  await bot.checkPicFwdMessage('pic5', photo(12, ''));
+  const dest2 = bot.settings.pic5Settings['-1001'][0].sent.find((e) => e.sourceMessageId === 12).destMessageId;
+  await bot.handlePicFwdEditedMessage({ message: photo(12, '2tr') });
+  const late = edits5.find((e) => e.message === dest2);
+  assert.ok(late && String(late.text).includes('2tr'), 'hết hạn chờ vẫn sửa được số tiền Pic5');
+
+  bot.resolvePic2Sender = async () => ({ id: 999n });
+  const editsBeforeDenied = edits5.length;
+  await bot.handlePicFwdEditedMessage({ message: photo(12, '3tr') });
+  assert.strictEqual(edits5.length, editsBeforeDenied, 'người đã bị gỡ khỏi rule thì không sửa được QR nhóm B');
+  bot.resolvePic2Sender = async () => ({ id: 555n });
+
+  const deletedBeforeSourceDelete = deleted.length;
+  const destAfterRestore = bot.settings.pic5Settings['-1001'][0].sent.find((e) => e.sourceMessageId === 11).destMessageId;
+  await bot.handlePicFwdDeleted('-1001', [11]);
+  assert.ok(deleted.slice(deletedBeforeSourceDelete).some((row) => row.to === '-1002' && row.ids.includes(destAfterRestore)));
+  assert.ok(!bot.settings.pic5Settings['-1001'][0].sent.some((e) => e.sourceMessageId === 11));
+
+  Utils.decodeVietQr = origDecode;
+  Utils.buildVietQrPng = origBuild;
+  Utils.savePicLinks = origSaveLinks;
+}
+
+{
+  const deleted = [];
+  let nextDest = 500;
+  const origDecode = Utils.decodeVietQr;
+  const origBuild = Utils.buildVietQrPng;
+  const origSaveLinks = Utils.savePicLinks;
+  Utils.savePicLinks = () => {};
+  Utils.decodeVietQr = () => ({ account: '0123456789', bank: 'MBBANK', bin: '970422', name: 'NGUYEN VAN A', amount: 50000 });
+  Utils.buildVietQrPng = async (info) => ({
+    ok: true,
+    buffer: Buffer.from('qr'),
+    info: { account: info.account, name: info.name || null, bank: info.bank || null, bin: info.bin || null, amount: info.amount || null },
+  });
+  const bot = Object.assign(new T(), {
+    settings: {},
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async () => ({ id: ++nextDest }),
+      editMessage: async () => {},
+      deleteMessages: async (to, ids) => { deleted.push({ to: String(to), ids }); },
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await bot.handlePicFwdCommand('pic5', ['on', '-521', '-550', '555'], 'c', 1);
+  const photo = (id, caption) => ({ id, message: caption, media: { className: 'MessageMediaPhoto' }, chatId: -521 });
+  await bot.checkPicFwdMessage('pic5', photo(11, '50k'));
+  const destId = bot.settings.pic5Settings['-521'][0].sent[0].destMessageId;
+  Utils.decodeVietQr = () => ({ account: '0987654321', bank: null, bin: null, name: null, amount: null });
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '') });
+  bot.settings.pic5Settings['-521'][0].sent.push({ seq: 9, destMessageId: 777, sourceGroupId: '-521', sourceMessageId: destId });
+  await bot.handlePicFwdDeleted(null, [destId]);
+  assert.ok(
+    bot.settings.pic5Settings['-521'][0].sent.some((e) => e.sourceMessageId === destId && e.destMessageId === 777),
+    'echo xoá QR nhóm thường không được coi là xoá tin gốc trùng id'
+  );
+  bot.settings.pic5Settings['-521'][0].sent = bot.settings.pic5Settings['-521'][0].sent.filter((e) => e.seq !== 9);
+  Utils.decodeVietQr = () => ({ account: '0987654321', bank: 'MBBANK', bin: '970422', name: 'TRAN THI B', amount: 50000 });
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '50k') });
+  const newDest = bot.settings.pic5Settings['-521'][0].sent.find((e) => e.sourceMessageId === 11).destMessageId;
+  assert.notStrictEqual(newDest, destId);
+  const deletedBefore = deleted.length;
+  await bot.handlePicFwdDeleted(null, [destId]);
+  assert.strictEqual(bot.settings.pic5Settings['-521'][0].sent.find((e) => e.sourceMessageId === 11).destMessageId, newDest);
+  assert.strictEqual(deleted.length, deletedBefore, 'echo xoá QR cũ không được xoá QR vừa gửi lại');
+  Utils.decodeVietQr = origDecode;
+  Utils.buildVietQrPng = origBuild;
+  Utils.savePicLinks = origSaveLinks;
+}
+
+{
+  const origDecode = Utils.decodeVietQr;
+  const origBuild = Utils.buildVietQrPng;
+  const origSaveLinks = Utils.savePicLinks;
+  Utils.savePicLinks = () => {};
+  Utils.decodeVietQr = () => ({ account: '0123456789', bank: 'MBBANK', bin: '970422', name: 'NGUYEN VAN A', amount: 50000 });
+  Utils.buildVietQrPng = async (info) => ({
+    ok: true,
+    buffer: Buffer.from('qr'),
+    info: { account: info.account, name: info.name || null, bank: info.bank || null, bin: info.bin || null, amount: info.amount || null },
+  });
+  let failDelete = true;
+  let nextDest = 500;
+  const bot = Object.assign(new T(), {
+    settings: {},
+    picFwdQueues: new Map(),
+    picFwdPending: new Map(),
+    picLinks: [],
+    picFwdOutboundUntil: new Map(),
+    processedMessages: new Map(),
+    sendReply: async () => {},
+    triggerPic2ForForwardedPhotos: async () => {},
+    getMeCached: async () => ({ id: 1n }),
+    resolvePic2Sender: async () => ({ id: 555n }),
+    client: {
+      downloadMedia: async () => Buffer.from('img'),
+      sendFile: async () => ({ id: ++nextDest }),
+      editMessage: async () => {},
+      deleteMessages: async () => { if (failDelete) throw new Error('delete failed'); },
+      invoke: async () => {},
+      getInputEntity: async () => ({}),
+    },
+  });
+  await bot.handlePicFwdCommand('pic5', ['on', '-1001', '-1002', '555'], 'c', 1);
+  const photo = (id, caption) => ({ id, message: caption, media: { className: 'MessageMediaPhoto' }, chatId: -1001 });
+  await bot.checkPicFwdMessage('pic5', photo(11, '50k'));
+  const destId = bot.settings.pic5Settings['-1001'][0].sent[0].destMessageId;
+  Utils.decodeVietQr = () => ({ account: '0987654321', bank: null, bin: null, name: null, amount: null });
+  await bot.handlePicFwdEditedMessage({ message: photo(11, '') });
+  assert.ok(bot.settings.pic5Settings['-1001'][0].sent.some((e) => e.sourceMessageId === 11), 'xoá QR thất bại thì vẫn giữ liên kết');
+  failDelete = false;
+  await bot.handlePicFwdDeleted('-1002', [destId]);
+  assert.ok(!bot.settings.pic5Settings['-1001'][0].sent.some((e) => e.sourceMessageId === 11), 'xoá QR thật sau lần xoá lỗi thì nhả số');
+
+  nextDest = 700;
+  failDelete = false;
+  await bot.handlePicFwdCommand('pic5', ['on', '-521', '-100550', '555'], 'c', 2);
+  const basicPhoto = (id, caption) => ({ id, message: caption, media: { className: 'MessageMediaPhoto' }, chatId: -521 });
+  Utils.decodeVietQr = () => ({ account: '0123456789', bank: 'MBBANK', bin: '970422', name: 'NGUYEN VAN A', amount: 50000 });
+  await bot.checkPicFwdMessage('pic5', basicPhoto(11, '50k'));
+  const superDest = bot.settings.pic5Settings['-521'][0].sent.find((e) => e.sourceMessageId === 11).destMessageId;
+  await bot.checkPicFwdMessage('pic5', basicPhoto(superDest, '60k'));
+  Utils.decodeVietQr = () => ({ account: '0987654321', bank: null, bin: null, name: null, amount: null });
+  await bot.handlePicFwdEditedMessage({ message: basicPhoto(11, '') });
+  await bot.handlePicFwdDeleted(null, [superDest]);
+  assert.ok(
+    !bot.settings.pic5Settings['-521'][0].sent.some((e) => e.sourceMessageId === superDest),
+    'xoá tin gốc nhóm thường không bị bỏ qua chỉ vì siêu nhóm vừa xoá QR trùng id'
+  );
+  Utils.decodeVietQr = origDecode;
+  Utils.buildVietQrPng = origBuild;
+  Utils.savePicLinks = origSaveLinks;
+}
+
+
+{
   const prevBurst = process.env.PIC_FWD_BURST_MS;
   const prevWindow = process.env.PIC_FWD_BURST_WINDOW_SEC;
   process.env.PIC_FWD_BURST_MS = '30';
@@ -868,6 +1364,7 @@ Utils.saveSettings = () => true;
   }));
   burstBot.settings.pic3Settings['-1001'][0].counter = 8;
   burstBot.processedMessages = new Map();
+  burstBot.picLinks = [];
   burstBot.client.sendFile = async (to, o) => {
     sentAgain.push({ to, caption: o.caption });
     return { id: 900 + sentAgain.length };
@@ -875,6 +1372,21 @@ Utils.saveSettings = () => true;
   await burstBot.checkPicFwdMessage('pic3', history[8]);
   assert.strictEqual(sentAgain.length, 1, 'sau khi khởi động lại không gửi lại ảnh đã forward');
   assert.strictEqual(sentAgain[0].caption, `${history[8].message}\n#9`);
+  burstBot.settings.pic3Settings['-1001'][0].sent = history.slice(0, 8).map((m, i) => ({
+    seq: i + 1,
+    sourceGroupId: '-1001',
+    sourceMessageId: m.id,
+    destMessageId: 800 + i,
+  }));
+  burstBot.processedMessages = new Map();
+  burstBot.picLinks = [{ sourceGroupId: '-1001', sourceMessageId: history[8].id }];
+  const sentLinked = [];
+  burstBot.client.sendFile = async (to, o) => {
+    sentLinked.push({ to, caption: o.caption });
+    return { id: 950 + sentLinked.length };
+  };
+  await burstBot.checkPicFwdMessage('pic3', history[8]);
+  assert.strictEqual(sentLinked.length, 0, 'ảnh đã có trong picLinks không gửi lại dù rule.sent thiếu');
   const restartDeadline = Date.now() + 14000;
   while (burstBot.picFwdBurstResweeps?.size && Date.now() < restartDeadline) {
     await new Promise((r) => setTimeout(r, 40));
@@ -1233,63 +1745,122 @@ Utils.saveSettings = () => true;
 }
 
 {
-  const reactsOf = (rows, emoticon) => rows.filter((r) => r.reaction && r.reaction.some((x) => x.emoticon === emoticon));
-  const waitReact = async (bot) => {
-    for (let i = 0; i < 20; i += 1) {
-      if (!bot.reactQueueRunning && !(bot.reactQueue && bot.reactQueue.length)) return;
-      await new Promise((r) => setTimeout(r, 10));
-    }
-  };
-  const sent = [];
-  const bot = Object.assign(new T(), {
-    reactGapMs: 0,
-    client: {
-      getInputEntity: async () => ({}),
-      invoke: async (r) => {
-        sent.push(r);
-        if (r && r.id && !r.reaction) {
-          return {
-            updates: [{
-              msgId: 77,
-              reactions: {
-                results: [{ chosenOrder: 0, reaction: { emoticon: '❤️' } }],
-              },
-            }],
-          };
-        }
-      },
-    },
-  });
-  await bot.reactHeart(-1001, 77, '❤');
-  await waitReact(bot);
-  assert.strictEqual(reactsOf(sent, '❤').length, 0, 'tin đã có tim thì không gửi lại để khỏi rút tim');
+  assert.strictEqual(Utils.parsePicFwdSeqTail('gốc\nriêng\n#4'), 4);
+  assert.strictEqual(Utils.parsePicFwdSeqTail('#12'), 12);
+  assert.strictEqual(Utils.parsePicFwdSeqTail('ck #3 rồi thôi'), null);
+  assert.strictEqual(Utils.parsePicFwdSeqTail('không có số'), null);
 
-  sent.length = 0;
-  bot.client.invoke = async (r) => {
-    sent.push(r);
-    if (r && r.id && !r.reaction) {
-      return {
-        updates: [{
-          msgId: 78,
-          reactions: {
-            results: [{ chosenOrder: 0, reaction: { emoticon: '❤' } }],
-          },
-        }],
-      };
-    }
-    if (r.reaction && r.reaction.length > 1) {
-      const err = new Error('PREMIUM_ACCOUNT_REQUIRED');
-      throw err;
-    }
+  const day = Date.parse('2026-12-14T05:00:00Z');
+  const rule = { counter: 0, destGroupId: '-100B' };
+  const send = (destId) => {
+    const seq = Utils.nextPicFwdSeq(rule, day);
+    Utils.commitPicFwdSeq(rule, seq, day);
+    Utils.recordPicFwdSent(rule, { seq, destMessageId: destId, sourceGroupId: '-100A', sourceMessageId: destId + 1000 }, day);
+    return seq;
   };
-  await bot.reactHeart(-1001, 78, '👌');
-  await waitReact(bot);
+  assert.deepStrictEqual([send(1), send(2), send(3), send(4), send(5)], [1, 2, 3, 4, 5]);
+  const jumped = Utils.notePicFwdManualSeq(rule, { seq: 8, chatId: '-100B', messageId: 5 }, day);
+  assert.strictEqual(jumped.jumped, true);
+  assert.strictEqual(rule.counter, 8);
+  assert.deepStrictEqual(rule.freeSeqs, [5]);
+  assert.strictEqual(Utils.nextPicFwdSeq(rule, day), 9, 'sửa thành số lớn nhất thì tin sau là n+1');
+  assert.ok(!rule.freeSeqs || (!rule.freeSeqs.includes(6) && !rule.freeSeqs.includes(7)), 'số bị nhảy qua không thành chỗ trống');
+  Utils.commitPicFwdSeq(rule, 9, day);
+  Utils.recordPicFwdSent(rule, { seq: 9, destMessageId: 9, sourceGroupId: '-100A', sourceMessageId: 1009 }, day);
+  assert.strictEqual(Utils.nextPicFwdSeq(rule, day), 5, 'sau n+1 thì lấp số cũ đã giải phóng');
+
+  const inside = { counter: 0, destGroupId: '-100B' };
+  for (let i = 1; i <= 8; i += 1) {
+    Utils.commitPicFwdSeq(inside, i, day);
+    Utils.recordPicFwdSent(inside, { seq: i, destMessageId: i, sourceGroupId: '-100A', sourceMessageId: 1000 + i }, day);
+  }
+  Utils.notePicFwdManualSeq(inside, { seq: 6, chatId: '-100B', messageId: 8 }, day);
+  assert.strictEqual(inside.counter, 8);
+  assert.deepStrictEqual(inside.freeSeqs, [8]);
+  assert.strictEqual(Utils.nextPicFwdSeq(inside, day), 8, 'sửa trong dãy thì tin sau lấp chỗ trống');
+  Utils.releasePicFwdSeq(inside, (e) => e.destMessageId === 5, day);
+  assert.strictEqual(Utils.nextPicFwdSeq(inside, day), 5, 'trong dãy: chỗ trống nhỏ nhất được lấp trước');
+
+  const added = { counter: 5, counterDate: Utils.vnDateKey(day), destGroupId: '-100B' };
+  Utils.notePicFwdManualSeq(added, { seq: 8, chatId: '-100A', messageId: 77 }, day);
+  assert.strictEqual(added.counter, 8);
+  assert.strictEqual(Utils.nextPicFwdSeq(added, day), 9, 'thêm tin # lớn nhất thì tin sau là n+1');
+  assert.strictEqual(added.freeSeqs, undefined, 'số bị nhảy qua không thành chỗ trống');
+
+  const cleared = Utils.clearPicFwdManualSeq(added, '-100A', 77, day);
+  assert.strictEqual(cleared.seq, 8);
+  assert.strictEqual(Utils.nextPicFwdSeq(added, day), 8, 'xoá # thì số đó được dùng lại');
+
+  const removed = { counter: 0, destGroupId: '-100B' };
+  Utils.commitPicFwdSeq(removed, 1, day);
+  Utils.recordPicFwdSent(removed, { seq: 1, destMessageId: 1, sourceGroupId: '-100A', sourceMessageId: 11 }, day);
+  Utils.releasePicFwdSeq(removed, (e) => e.destMessageId === 1, day);
+  assert.strictEqual(Utils.nextPicFwdSeq(removed, day), 1, 'xoá tin thì số được dùng lại');
+
+  const kept = { counter: 0, destGroupId: '-100B' };
+  Utils.commitPicFwdSeq(kept, 1, day);
+  Utils.recordPicFwdSent(kept, { seq: 1, destMessageId: 21, sourceGroupId: '-100A', sourceMessageId: 11 }, day);
+  Utils.clearPicFwdManualSeq(kept, '-100B', 21, day);
+  assert.strictEqual(kept.sent[0].destMessageId, 21, 'xoá # vẫn giữ tin đã chuyển để xoá tin gốc còn kéo theo tin đích');
+  assert.strictEqual(Utils.nextPicFwdSeq(kept, day), 1);
+}
+
+{
+  const bot = new T();
+  const info = { account: '0123456789', name: 'NGUYEN VAN A' };
   assert.strictEqual(
-    sent.filter((r) => r.reaction && r.reaction.length === 1 && r.reaction[0].emoticon === '👌').length,
-    0,
-    'không đè OK lên tim khi tài khoản chỉ giữ một react'
+    bot.buildPic5FwdCaption('', '', 3, '', info),
+    'STK: 0123456789\nTên: NGUYEN VAN A\n#3',
+    'Pic5 caption có STK và tên'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('1tr', 'ghi chú rule', 4, 'ck', info),
+    '1tr\nSTK: 0123456789\nTên: NGUYEN VAN A\nghi chú rule\nck\n#4',
+    'Pic5 caption giữ gốc, rule, noidung'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('STK: 0123456789\nTên: NGUYEN VAN A', '', 5, '', info),
+    'STK: 0123456789\nTên: NGUYEN VAN A\n#5',
+    'Pic5 không lặp STK/tên đã có trong caption gốc'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('', '', 6, '', { account: '0123 456 789' }),
+    'STK: 0123456789\n#6',
+    'Pic5 thiếu tên thì chỉ thêm STK'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('', '', 7, '', { accountNumber: '0987654321', accountName: 'TRAN THI B' }),
+    'STK: 0987654321\nTên: TRAN THI B\n#7',
+    'Pic5 đọc accountNumber/accountName'
+  );
+  assert.strictEqual(
+    bot.buildPic5FwdCaption('30000', '', 8, 'Napas247', { account: '0123456789' }),
+    '30000\nSTK: 0123456789\nNapas247\n#8',
+    'Pic5 không có tên vẫn tạo caption gửi'
   );
 }
+
+assert.strictEqual(Utils.getZMediaKind({ media: { className: 'MessageMediaPhoto' } }), 'photo');
+assert.strictEqual(
+  Utils.getZMediaKind({
+    media: {
+      className: 'MessageMediaDocument',
+      document: { mimeType: 'video/mp4', attributes: [{ className: 'DocumentAttributeVideo' }] },
+    },
+  }),
+  'video'
+);
+assert.strictEqual(
+  Utils.getZMediaKind({
+    media: {
+      className: 'MessageMediaDocument',
+      document: { mimeType: 'image/webp', attributes: [{ className: 'DocumentAttributeSticker' }] },
+    },
+  }),
+  null,
+  '/z không lưu sticker'
+);
+assert.strictEqual(Utils.zMediaFileExtension({ media: { document: { mimeType: 'image/png' } } }, 'photo'), 'png');
 
 console.log('pic3 tests OK');
   process.exit(0);

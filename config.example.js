@@ -36,6 +36,7 @@ module.exports = {
     // Tùy chọn nâng cao
     replyDelay: 0,             // Delay trước khi reply (ms)
     logLevel: 'info',          // Level log: 'debug', 'info', 'warn', 'error'
+    zSaved: null,              // /z: ảnh hoặc video đã lưu
     maxRetries: 3,             // Số lần retry khi lỗi
   }
 }; 

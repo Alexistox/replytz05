@@ -79,7 +79,9 @@ async function main() {
       const chatId = args[0];
       const limit = args[1] || '30';
       if (!chatId) throw new Error('Thiếu chatId');
-      out = await api('GET', `/chats/${chatId}/messages?limit=${limit}`);
+      const ids = String(args[2] || '').trim();
+      const query = ids ? `limit=${limit}&ids=${encodeURIComponent(ids)}` : `limit=${limit}`;
+      out = await api('GET', `/chats/${chatId}/messages?${query}`);
       break;
     }
     case 'send': {
