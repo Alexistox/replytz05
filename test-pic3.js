@@ -1706,6 +1706,67 @@ Utils.saveSettings = () => true;
   else process.env.PIC_FWD_BURST_MS = prevBurst;
 }
 
+{
+  assert.strictEqual(Utils.parsePicFwdSeqTail('gốc\nriêng\n#4'), 4);
+  assert.strictEqual(Utils.parsePicFwdSeqTail('#12'), 12);
+  assert.strictEqual(Utils.parsePicFwdSeqTail('ck #3 rồi thôi'), null);
+  assert.strictEqual(Utils.parsePicFwdSeqTail('không có số'), null);
+
+  const day = Date.parse('2026-12-14T05:00:00Z');
+  const rule = { counter: 0, destGroupId: '-100B' };
+  const send = (destId) => {
+    const seq = Utils.nextPicFwdSeq(rule, day);
+    Utils.commitPicFwdSeq(rule, seq, day);
+    Utils.recordPicFwdSent(rule, { seq, destMessageId: destId, sourceGroupId: '-100A', sourceMessageId: destId + 1000 }, day);
+    return seq;
+  };
+  assert.deepStrictEqual([send(1), send(2), send(3), send(4), send(5)], [1, 2, 3, 4, 5]);
+  const jumped = Utils.notePicFwdManualSeq(rule, { seq: 8, chatId: '-100B', messageId: 5 }, day);
+  assert.strictEqual(jumped.jumped, true);
+  assert.strictEqual(rule.counter, 8);
+  assert.deepStrictEqual(rule.freeSeqs, [5]);
+  assert.strictEqual(Utils.nextPicFwdSeq(rule, day), 9, 'sửa thành số lớn nhất thì tin sau là n+1');
+  assert.ok(!rule.freeSeqs || (!rule.freeSeqs.includes(6) && !rule.freeSeqs.includes(7)), 'số bị nhảy qua không thành chỗ trống');
+  Utils.commitPicFwdSeq(rule, 9, day);
+  Utils.recordPicFwdSent(rule, { seq: 9, destMessageId: 9, sourceGroupId: '-100A', sourceMessageId: 1009 }, day);
+  assert.strictEqual(Utils.nextPicFwdSeq(rule, day), 5, 'sau n+1 thì lấp số cũ đã giải phóng');
+
+  const inside = { counter: 0, destGroupId: '-100B' };
+  for (let i = 1; i <= 8; i += 1) {
+    Utils.commitPicFwdSeq(inside, i, day);
+    Utils.recordPicFwdSent(inside, { seq: i, destMessageId: i, sourceGroupId: '-100A', sourceMessageId: 1000 + i }, day);
+  }
+  Utils.notePicFwdManualSeq(inside, { seq: 6, chatId: '-100B', messageId: 8 }, day);
+  assert.strictEqual(inside.counter, 8);
+  assert.deepStrictEqual(inside.freeSeqs, [8]);
+  assert.strictEqual(Utils.nextPicFwdSeq(inside, day), 8, 'sửa trong dãy thì tin sau lấp chỗ trống');
+  Utils.releasePicFwdSeq(inside, (e) => e.destMessageId === 5, day);
+  assert.strictEqual(Utils.nextPicFwdSeq(inside, day), 5, 'trong dãy: chỗ trống nhỏ nhất được lấp trước');
+
+  const added = { counter: 5, counterDate: Utils.vnDateKey(day), destGroupId: '-100B' };
+  Utils.notePicFwdManualSeq(added, { seq: 8, chatId: '-100A', messageId: 77 }, day);
+  assert.strictEqual(added.counter, 8);
+  assert.strictEqual(Utils.nextPicFwdSeq(added, day), 9, 'thêm tin # lớn nhất thì tin sau là n+1');
+  assert.strictEqual(added.freeSeqs, undefined, 'số bị nhảy qua không thành chỗ trống');
+
+  const cleared = Utils.clearPicFwdManualSeq(added, '-100A', 77, day);
+  assert.strictEqual(cleared.seq, 8);
+  assert.strictEqual(Utils.nextPicFwdSeq(added, day), 8, 'xoá # thì số đó được dùng lại');
+
+  const removed = { counter: 0, destGroupId: '-100B' };
+  Utils.commitPicFwdSeq(removed, 1, day);
+  Utils.recordPicFwdSent(removed, { seq: 1, destMessageId: 1, sourceGroupId: '-100A', sourceMessageId: 11 }, day);
+  Utils.releasePicFwdSeq(removed, (e) => e.destMessageId === 1, day);
+  assert.strictEqual(Utils.nextPicFwdSeq(removed, day), 1, 'xoá tin thì số được dùng lại');
+
+  const kept = { counter: 0, destGroupId: '-100B' };
+  Utils.commitPicFwdSeq(kept, 1, day);
+  Utils.recordPicFwdSent(kept, { seq: 1, destMessageId: 21, sourceGroupId: '-100A', sourceMessageId: 11 }, day);
+  Utils.clearPicFwdManualSeq(kept, '-100B', 21, day);
+  assert.strictEqual(kept.sent[0].destMessageId, 21, 'xoá # vẫn giữ tin đã chuyển để xoá tin gốc còn kéo theo tin đích');
+  assert.strictEqual(Utils.nextPicFwdSeq(kept, day), 1);
+}
+
 console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
