@@ -615,6 +615,18 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   const parsed = Utils.parseTransferInfoForVietQr('STK 0123456789\nNgân hàng MB Bank\nTên NGUYEN VAN A\n150000');
   assert.ok(parsed && parsed.bankCode === '970422');
   assert.ok(parsed.amount === 150000 || parsed.amount > 0);
+  const noName = 'vib bank\n719890610\n53000';
+  assert.strictEqual(Utils.parseTransferInfoForVietQr(noName), null, 'mặc định vẫn cần tên chủ tài khoản');
+  const loose = Utils.parseTransferInfoForVietQr(noName, { requireName: false });
+  assert.ok(loose, 'Pic5 parse được khi thiếu tên');
+  assert.strictEqual(loose.accountNumber, '719890610');
+  assert.strictEqual(loose.bankCode, '970441');
+  assert.strictEqual(loose.accountName, '');
+  assert.strictEqual(loose.amount, 53000);
+  const labeledLoose = Utils.parseTransferInfoForVietQr('STK 0123456789\nNgân hàng MB Bank\n150000', { requireName: false });
+  assert.ok(labeledLoose, 'tin có nhãn thiếu tên vẫn parse khi requireName false');
+  assert.strictEqual(labeledLoose.accountNumber, '0123456789');
+  assert.strictEqual(labeledLoose.accountName, '');
 }
 {
   const gap = 5 * 60 * 1000;
@@ -1791,6 +1803,28 @@ Utils.saveSettings = () => true;
     'Pic5 thiếu tên thì chỉ thêm STK'
   );
 }
+
+assert.strictEqual(Utils.getZMediaKind({ media: { className: 'MessageMediaPhoto' } }), 'photo');
+assert.strictEqual(
+  Utils.getZMediaKind({
+    media: {
+      className: 'MessageMediaDocument',
+      document: { mimeType: 'video/mp4', attributes: [{ className: 'DocumentAttributeVideo' }] },
+    },
+  }),
+  'video'
+);
+assert.strictEqual(
+  Utils.getZMediaKind({
+    media: {
+      className: 'MessageMediaDocument',
+      document: { mimeType: 'image/webp', attributes: [{ className: 'DocumentAttributeSticker' }] },
+    },
+  }),
+  null,
+  '/z không lưu sticker'
+);
+assert.strictEqual(Utils.zMediaFileExtension({ media: { document: { mimeType: 'image/png' } } }, 'photo'), 'png');
 
 console.log('pic3 tests OK');
   process.exit(0);
