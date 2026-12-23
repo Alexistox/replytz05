@@ -120,6 +120,7 @@ console.log('========================\n');
 
 const commandTests = [
   { input: '/1 on', expected: { command: '/1', args: ['on'] } },
+  { input: '/1 on 20918031', expected: { command: '/1', args: ['on', '20918031'] } },
   { input: '/1 off', expected: { command: '/1', args: ['off'] } },
   { input: '/1', expected: { command: '/1', args: [] } },
   { input: '/status', expected: { command: '/status', args: [] } },
@@ -143,6 +144,33 @@ commandTests.forEach((test, index) => {
   if (passed) passCount++;
   else failCount++;
 });
+
+console.log('🏦 Test /1 on [stk]:');
+console.log('====================\n');
+
+const stkMessage = `Tiền vào: +2,000 đ
+Tài khoản: 20918031 tại ACB
+Lúc: 2025-07-20 11:10:22
+Nội dung CK: NGUYEN THI LAN chuyen tien`;
+const stkOther = `Tiền vào: +2,000 đ
+Tài khoản: 123456789 tại VIETCOMBANK
+Lúc: 2025-07-20 11:10:22
+Nội dung CK: stk 20918031 trong noi dung`;
+const stkTests = [
+  { name: 'STK đúng thì khớp', ok: Utils.messageHasReplyStk(stkMessage, '20918031') === true },
+  { name: 'STK khác thì không khớp', ok: Utils.messageHasReplyStk(stkOther.replace('20918031', '999'), '20918031') === false },
+  { name: 'STK nằm trong nội dung vẫn tính là tin có STK', ok: Utils.messageHasReplyStk(stkOther, '20918031') === true },
+  { name: 'Không khớp một phần của số dài hơn', ok: Utils.messageHasReplyStk('Tài khoản: 2091803199 tại ACB', '20918031') === false },
+  { name: 'STK có khoảng trắng vẫn khớp', ok: Utils.messageHasReplyStk('Tài khoản: 2091 8031 tại ACB', '20918031') === true },
+  { name: 'normalize bỏ khoảng trắng', ok: Utils.normalizeReplyStk('2091 8031') === '20918031' },
+  { name: 'STK quá ngắn bị từ chối', ok: Utils.normalizeReplyStk('123') === null },
+];
+stkTests.forEach((test, index) => {
+  console.log(`STK Test ${index + 1}: ${test.name} - ${test.ok ? '✅ PASS' : '❌ FAIL'}`);
+  if (test.ok) passCount++;
+  else failCount++;
+});
+console.log('');
 
 // Test amount extraction
 console.log('💰 Test Amount Extraction:');
