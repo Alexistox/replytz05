@@ -1751,7 +1751,7 @@ Giống hệt /pic3 (on, add, del, list, off, seq) nhưng AI xác nhận ảnh l
 Ví dụ: /pic4 on -1001111111111 -1002222222222 123456789,@user Ghi chú thêm
 
 **Commands - Pic5 (tạo VietQR có số tiền, nhóm A → nhóm B, 👑 admin):**
-Giống /pic3 (kể cả liên kết Pic4 và /pic5 seq) nhưng tạo ảnh VietQR compact2 gửi sang B + #N. Tin ở nhóm A đã gửi sang B: sửa tin gốc thì bot sửa lại caption và ảnh QR ở B (số tiền mới); xoá tin gốc thì bot xoá tin ở B và giải phóng số #N, giống Pic3.
+Giống /pic3 (kể cả liên kết Pic4 và /pic5 seq) nhưng tạo ảnh VietQR compact2 gửi sang B + #N. Caption sang B có thêm dòng STK và Tên nếu bot đọc được. Tin ở nhóm A đã gửi sang B: sửa tin gốc thì bot sửa lại caption và ảnh QR ở B (số tiền mới); xoá tin gốc thì bot xoá tin ở B và giải phóng số #N, giống Pic3.
 Đổi chế độ: \`/pic3 to5 [nhóm A] [ruleId|số|all]\`, \`/pic5 to3 [nhóm A] [ruleId|số|all]\`.
 \`/pic5 noidung [nội dung]\` — ghi chú addInfo trên VietQR + hiện trên caption (toàn bot).
 \`/pic5 noidung [nhóm A] [nội dung]\` — ghi chú theo nhóm A (ưu tiên hơn toàn bot). \`off\` / trống để tắt.
@@ -5758,7 +5758,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             ? ['Tin ghim số ảnh chỉ hiện khi /pin on đúng id nhóm. Tin ghim ghi dd/mm rồi số ảnh trên cùng một dòng. Tin ghim cũ giữ nguyên qua ngày; ảnh đầu tiên của ngày mới mới gửi tin ghim mới.']
             : []),
           ...(c === 'pic5'
-            ? ['Pic5: thêm dòng ghi chú noidung vào caption (cùng nội dung addInfo trên VietQR).']
+            ? ['Pic5: caption gửi sang B có thêm dòng STK và Tên nếu bot đọc được. Thêm dòng ghi chú noidung vào caption (cùng nội dung addInfo trên VietQR).']
             : []),
         ].join('\n')
       );
@@ -5825,11 +5825,17 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return String(this.settings.pic5QrRemark || '').trim();
   }
 
-  /** Caption pic5 = caption pic3 + dòng noidung (nếu có, tránh trùng caption gốc). */
-  buildPic5FwdCaption(original, ruleCaption, seq, remark, maxLen = 1024) {
+  /** Caption pic5 = caption pic3 + STK + tên + dòng noidung (nếu có, tránh trùng caption gốc). */
+  buildPic5FwdCaption(original, ruleCaption, seq, remark, info, maxLen = 1024) {
     const note = String(remark || '').trim();
     const orig = String(original || '');
-    const parts = [ruleCaption];
+    const account = String(info?.account || info?.accountNumber || '').replace(/\s+/g, '');
+    const name = String(info?.name || info?.accountName || '').trim();
+    const origNorm = orig.toLowerCase();
+    const parts = [];
+    if (account && !orig.includes(account)) parts.push(`STK: ${account}`);
+    if (name && !origNorm.includes(name.toLowerCase())) parts.push(`Tên: ${name}`);
+    parts.push(ruleCaption);
     if (note && !orig.includes(note)) parts.push(note);
     const custom = parts
       .map((s) => String(s || '').trim())
@@ -6389,7 +6395,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         originalText,
         rule.caption,
         seq,
-        nextInfo.remark || this.getPic5QrRemark(chatId)
+        nextInfo.remark || this.getPic5QrRemark(chatId),
+        nextInfo
       );
       const applied = await this.withPic5DestLock(fillKey, async () => {
         if (this.currentPic5NameFill(fillKey) !== fillGen) return false;
@@ -6854,7 +6861,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           message.message || message.text || '',
           rule.caption,
           seq,
-          (seedInfo && seedInfo.remark) || this.getPic5QrRemark(chatId)
+          (seedInfo && seedInfo.remark) || this.getPic5QrRemark(chatId),
+          seedInfo
         )
       : Utils.buildPic3Caption(message.message || message.text || '', rule.caption, seq);
     let sentMessage = null;
@@ -6991,7 +6999,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         const built = await Utils.buildVietQrPng(seedInfo);
         if (built.ok) {
           const seq = Utils.nextPicFwdSeq(rule);
-          const caption = this.buildPic5FwdCaption(text, rule.caption, seq, seedInfo.remark);
+          const caption = this.buildPic5FwdCaption(text, rule.caption, seq, seedInfo.remark, seedInfo);
           let sentMessage = null;
           try {
             const { CustomFile } = require('telegram/client/uploads');
@@ -7258,7 +7266,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           originalText,
           entry.rule.caption,
           entry.seq,
-          remark
+          remark,
+          record?.info
         );
         const base = {
           ...(record?.info || {}),
@@ -7516,7 +7525,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         this.getPic5QrRemark(chatId) ||
         '';
       seed.remark = remark;
-      const caption = this.buildPic5FwdCaption(text, found.rule.caption, found.seq, remark);
+      const caption = this.buildPic5FwdCaption(text, found.rule.caption, found.seq, remark, seed);
 
       const applied = await this.withPic5DestLock(fillKey, async () => {
         if (this.currentPic5NameFill(fillKey) !== editGen) return false;
