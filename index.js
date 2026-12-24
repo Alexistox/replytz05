@@ -7014,7 +7014,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
           Utils.log(`${kind.emoji} ${kind.label} #${seq} (text→VietQR): ${chatId}/${message.id} → ${rule.destGroupId}`);
           this.notePicFwdPinSend(chatId);
           this.notePicFwdPinSend(rule.destGroupId);
-          await this.reactHeart(chatId, message.id);
+          await this.reactHeart(chatId, message.id, '❤', { settle: true });
 
           const sentId = Array.isArray(sentMessage) ? sentMessage[0]?.id : sentMessage?.id;
           if (sentId) {
@@ -7073,7 +7073,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     Utils.log(`${kind.emoji} ${kind.label} #${seq} (text): ${chatId}/${message.id} → ${rule.destGroupId}`);
     this.notePicFwdPinSend(chatId);
     this.notePicFwdPinSend(rule.destGroupId);
-    await this.reactHeart(chatId, message.id);
+    await this.reactHeart(chatId, message.id, '❤', { settle: true });
 
     const sentTextId = Array.isArray(sentText) ? sentText[0]?.id : sentText?.id;
     if (sentTextId) {
@@ -7943,7 +7943,8 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   // Thả react qua hàng đợi: giãn cách giữa các lần gửi, gặp flood wait thì chờ rồi thả lại
   // thay vì bỏ qua, và không bắt việc chuyển ảnh phải chờ react.
   // Không gửi lại emoji tài khoản bot đã thả, và khi thêm OK/bảo trì thì giữ tim sẵn có.
-  reactHeart(chatId, messageId, emoticon = '❤') {
+  // settle: chờ vài giây mới thả rồi kiểm tra lại, vì react thả ngay khi tin vừa tới hay bị Telegram bỏ mất.
+  reactHeart(chatId, messageId, emoticon = '❤', { settle = false } = {}) {
     if (!this.reactQueue) {
       this.reactQueue = [];
       this.reactQueueKeys = new Set();
@@ -7956,9 +7957,26 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       return Promise.resolve();
     }
     this.reactQueueKeys.add(key);
-    this.reactQueue.push({ chatId, messageId, emoticon, key, tries: 0 });
+    const item = { chatId, messageId, emoticon, key, tries: 0 };
+    if (settle) {
+      item.notBefore = Date.now() + (this.reactSettleMs === undefined ? 4000 : this.reactSettleMs);
+      item.checksLeft = 2;
+    }
+    this.reactQueue.push(item);
     this.runReactQueue().catch((error) => Utils.log(`⚠️ Hàng đợi react: ${error.message}`));
     return Promise.resolve();
+  }
+
+  // React kế tiếp đã tới giờ thả; react sau của cùng một tin phải chờ react trước.
+  nextReactItem() {
+    const now = Date.now();
+    return this.reactQueue.find(
+      (item, i) =>
+        (item.notBefore || 0) <= now &&
+        !this.reactQueue
+          .slice(0, i)
+          .some((prev) => !prev.isCheck && prev.chatId === item.chatId && prev.messageId === item.messageId)
+    );
   }
 
   async runReactQueue() {
@@ -7968,7 +7986,12 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     const gapMs = this.reactGapMs === undefined ? 1500 : this.reactGapMs;
     try {
       while (this.reactQueue.length) {
-        const item = this.reactQueue[0];
+        const item = this.nextReactItem();
+        if (!item) {
+          await sleep(200);
+          continue;
+        }
+        let sent = false;
         try {
           const want = this.normalizeReactionEmoticon(item.emoticon);
           let mine = null;
@@ -7987,11 +8010,15 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             }
             Utils.log(`↩️ Chưa đọc được react hiện có, không gửi đè ${want} ${item.chatId}/${item.messageId}`);
           } else if (mine.includes(want)) {
-            Utils.log(`↩️ Giữ react ${want} sẵn có ${item.chatId}/${item.messageId}`);
+            if (!item.isCheck) Utils.log(`↩️ Giữ react ${want} sẵn có ${item.chatId}/${item.messageId}`);
+          } else if (item.isCheck && mine.length) {
+            // Đã đổi sang react khác (vd. 👌) thì để nguyên.
           } else {
+            if (item.isCheck) Utils.log(`🔁 React ${want} bị mất, thả lại ${item.chatId}/${item.messageId}`);
             const next = mine.length ? [...mine, want] : [want];
             try {
               await this.sendChosenReactions(item.chatId, item.messageId, next);
+              sent = true;
             } catch (error) {
               const msg = String(error.message || '');
               const keepHeart =
@@ -8025,8 +8052,19 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             Utils.log(`⚠️ Không thả react ${item.emoticon} được ${item.chatId}/${item.messageId}: ${error.message}`);
           }
         }
-        this.reactQueue.shift();
-        this.reactQueueKeys.delete(item.key);
+        this.reactQueue.splice(this.reactQueue.indexOf(item), 1);
+        if (sent && item.checksLeft > 0) {
+          this.reactQueue.push({
+            ...item,
+            isCheck: true,
+            tries: 0,
+            readTries: 0,
+            checksLeft: item.checksLeft - 1,
+            notBefore: Date.now() + (this.reactCheckMs === undefined ? 6000 : this.reactCheckMs),
+          });
+        } else {
+          this.reactQueueKeys.delete(item.key);
+        }
         if (gapMs && this.reactQueue.length) await sleep(gapMs);
       }
     } finally {

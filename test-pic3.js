@@ -249,6 +249,8 @@ const { PIC_FORWARD_KINDS, T } = new Function(
     picLinks: [],
     picFwdOutboundUntil: new Map(),
     reactGapMs: 0,
+    reactSettleMs: 0,
+    reactCheckMs: 0,
     processedMessages: new Map(),
     sendReply: async () => {},
     triggerPic2ForForwardedPhotos: async () => {},
@@ -949,6 +951,40 @@ Utils.saveSettings = () => true;
     0,
     'không gửi reaction mới khi chưa đọc được react hiện có'
   );
+
+  // Tin chữ: chờ rồi mới thả tim, tim bị mất thì thả lại, đã đổi react thì để nguyên.
+  const settleRun = async (onSend, extra) => {
+    let mine = [];
+    const log = [];
+    const b = Object.assign(new T(), {
+      reactGapMs: 0, reactReadRetryMs: 0, reactSettleMs: 500, reactCheckMs: 60,
+      readMyChosenReactions: async () => mine.slice(),
+      sendChosenReactions: async (_c, id, list) => {
+        log.push({ id, list, at: Date.now() });
+        mine = onSend(list, log.length);
+      },
+    });
+    const start = Date.now();
+    await b.reactHeart(-1001, 80, '❤', { settle: true });
+    if (extra) await extra(b);
+    while (b.reactQueue.length || b.reactQueueRunning) await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(b.reactQueueKeys.size, 0);
+    return { log, start };
+  };
+  let run = await settleRun((list) => list);
+  assert.strictEqual(run.log.length, 1, 'tim còn thì không gửi lại');
+  assert.ok(run.log[0].at - run.start >= 490, 'chờ rồi mới thả tim');
+  run = await settleRun((list, n) => (n === 1 ? [] : list));
+  assert.deepStrictEqual(run.log.map((x) => x.list), [['❤'], ['❤']], 'tim mất thì thả lại');
+  run = await settleRun(() => []);
+  assert.strictEqual(run.log.length, 3, 'chỉ thả lại tối đa 2 lần');
+  run = await settleRun(() => ['👌']);
+  assert.strictEqual(run.log.length, 1, 'đã đổi react thì không thêm tim');
+  run = await settleRun((list) => list, async (b) => {
+    await b.reactHeart(-1001, 80, '👌');
+    await b.reactHeart(-1001, 81, '👌');
+  });
+  assert.strictEqual(run.log[0].id, 81, 'tin khác không phải chờ');
 }
 
 {
