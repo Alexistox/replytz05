@@ -1116,6 +1116,69 @@ Utils.saveSettings = () => true;
   else process.env.PIC_FWD_PIN_MS = prevPin;
 }
 
+{
+  // Bill từ nhóm thứ ba: Pic5 A(-1001)→B(-1002), Pic4 C(-1003)→A
+  const saved = [Utils.savePicLinks, Utils.classifyAndExtractVnBillOpenAI];
+  Utils.savePicLinks = () => {};
+  let billInfo = null;
+  Utils.classifyAndExtractVnBillOpenAI = async () => ({ isBill: true, info: billInfo });
+  const day = Utils.vnDateKey();
+  const full = () => mkInfo({ amount: 500000, account: '0123456789', name: 'NGUYEN VAN A' });
+  const qr = (seq, dest, info, extra = {}) => ({
+    id: `q_${dest}_${seq}`, ruleId: 'q', sourceGroupId: '-1001', destGroupId: dest,
+    sourceMessageId: 100 + seq, destMessageId: 200 + seq, seq, info, createdAt: Date.now() - 1000, billedAt: null, ...extra,
+  });
+  const rule = (dest, extra = {}) => ({ id: `r${dest}`, enabled: true, destGroupId: dest, allowed: ['555'], counter: 0, counterDate: day, ...extra });
+  const run = async (links, { pic5 = [], pic4 = {}, info = full() } = {}) => {
+    const sentFiles = [];
+    const reacts = [];
+    const bot = Object.assign(new T(), {
+      settings: {
+        pic5Settings: { '-1001': [rule('-1002', { sent: [{ seq: 1, destMessageId: 201, sourceGroupId: '-1001', sourceMessageId: 101, maint: true }] }), ...pic5] },
+        pic4Settings: { '-1003': [rule('-1001')], ...pic4 },
+      },
+      picLinks: links,
+      picFwdQueues: new Map(), picFwdPending: new Map(), picFwdOutboundUntil: new Map(), processedMessages: new Map(),
+      triggerPic2ForForwardedPhotos: async () => {},
+      schedulePicFwdCatchUp: async () => {},
+      getMeCached: async () => ({ id: 1n }),
+      resolvePic2Sender: async () => ({ id: 555n }),
+      reactHeart: async (gid, mid, emoji = '❤') => { reacts.push(`${gid}/${mid}${emoji}`); },
+      client: {
+        downloadMedia: async () => Buffer.from('img'),
+        sendFile: async (to, o) => { sentFiles.push({ to, replyTo: o.replyTo }); return { id: 901 }; },
+      },
+    });
+    billInfo = info;
+    await bot.checkPicFwdMessage('pic4', { id: 50, message: '', media: { className: 'MessageMediaPhoto' }, chatId: -1003 });
+    assert.strictEqual(sentFiles.length, 1, 'bill luôn được gửi về A');
+    assert.strictEqual(sentFiles[0].to, '-1001');
+    return { replyTo: sentFiles[0].replyTo, reacts, bot };
+  };
+
+  const hit = await run([qr(1, '-1002', full()), qr(2, '-1002', mkInfo({ amount: 700000, account: '9999888877' }))]);
+  assert.strictEqual(hit.replyTo, 101, 'bill từ C reply đúng QR gốc ở A');
+  assert.deepStrictEqual(hit.reacts.sort(), ['-1001/101👌', '-1002/201👌', '-1003/50👌'].sort());
+  assert.ok(hit.bot.picLinks[0].billedAt && !hit.bot.picLinks[1].billedAt);
+  assert.strictEqual(Utils.picFwdMaintToday(hit.bot.settings.pic5Settings['-1001'][0]), 0, 'có bill thì ?x trừ đi');
+
+  const nameAmount = mkInfo({ amount: 500000, name: 'NGUYEN VAN A' });
+  assert.strictEqual((await run([qr(1, '-1002', full())], { info: nameAmount })).replyTo, 101, 'đúng tên và số tiền là đủ');
+  const miss = await run([qr(1, '-1002', full())], { info: mkInfo({ amount: 500000 }) });
+  assert.strictEqual(miss.replyTo, undefined, 'chỉ trùng số tiền thì không ghép');
+  assert.ok(!miss.bot.picLinks[0].billedAt);
+  assert.strictEqual((await run([qr(1, '-1002', full())], { info: null })).replyTo, undefined);
+  assert.strictEqual((await run([qr(1, '-1002', full(), { billedAt: 1 })])).replyTo, undefined, 'QR đã có bill');
+
+  assert.strictEqual((await run([qr(1, '-1002', full())], { pic4: { '-1002': [rule('-1001')] } })).replyTo, undefined, 'B đã có Pic4 riêng');
+  assert.strictEqual((await run([qr(1, '-1002', full())], { pic4: { '-1002': [rule('-1001', { enabled: false })] } })).replyTo, 101, 'Pic4 của B đang tắt');
+  assert.strictEqual((await run([qr(1, '-1002', full())], { pic5: [rule('-1003')] })).replyTo, undefined, 'C đã có QR riêng');
+  assert.strictEqual((await run([qr(1, '-1002', full()), qr(2, '-1003', full())], { pic5: [rule('-1003')] })).replyTo, 102, 'cặp ngược chiều được ưu tiên');
+  assert.strictEqual((await run([qr(1, '-1002', full()), qr(2, '-1004', full())])).replyTo, undefined, 'QR giống nhau ở hai nhóm B');
+  assert.strictEqual((await run([{ ...qr(1, '-1002', full()), sourceGroupId: '-1009' }])).replyTo, undefined, 'QR của nhóm nguồn khác');
+  [Utils.savePicLinks, Utils.classifyAndExtractVnBillOpenAI] = saved;
+}
+
 console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

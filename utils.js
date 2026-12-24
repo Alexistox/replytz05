@@ -2389,17 +2389,24 @@ class Utils {
     return missing;
   }
 
+  /** QR còn chờ bill: chưa có bill, chưa thu hồi, đã đọc được thông tin và chưa quá cũ. */
+  static isPicQrWaitingBill(record, now = Date.now(), maxAgeMs = 72 * 3600 * 1000) {
+    return Boolean(
+      record &&
+        !record.billedAt &&
+        !record.destWithdrawn &&
+        record.info &&
+        now - (record.createdAt || 0) < maxAgeMs
+    );
+  }
+
   static getLinkedPicQrRecords(links, pic4SourceGroupId, pic4DestGroupId, now = Date.now(), maxAgeMs = 72 * 3600 * 1000) {
     if (!pic4SourceGroupId || !pic4DestGroupId) return [];
     const aIds = Utils.getAlternateGroupIds(pic4DestGroupId);
     const bIds = Utils.getAlternateGroupIds(pic4SourceGroupId);
     return (links || []).filter(
       (r) =>
-        r &&
-        !r.billedAt &&
-        !r.destWithdrawn &&
-        r.info &&
-        now - (r.createdAt || 0) < maxAgeMs &&
+        Utils.isPicQrWaitingBill(r, now, maxAgeMs) &&
         aIds.includes(String(r.sourceGroupId)) &&
         bIds.includes(String(r.destGroupId))
     );

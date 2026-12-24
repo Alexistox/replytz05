@@ -7166,7 +7166,54 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     );
   }
 
+  /**
+   * QR của nhóm A gửi sang nhóm khác (Pic3/Pic5 A→B), dùng khi bill đến từ nhóm thứ ba (Pic4 C→A).
+   * Chỉ khi cả hai bên chưa có cặp ngược chiều riêng: không có Pic3/Pic5 A→C, và không có Pic4 B→A.
+   */
+  crossPicQrRecords(billGroupId, qrSourceGroupId, now = Date.now()) {
+    for (const settingsKey of ['pic3Settings', 'pic5Settings']) {
+      for (const [sourceId, rules] of Object.entries(this.settings[settingsKey] || {})) {
+        if (!Utils.samePicGroup(sourceId, qrSourceGroupId)) continue;
+        const paired = (Array.isArray(rules) ? rules : []).some(
+          (r) => r && r.enabled !== false && Utils.samePicGroup(r.destGroupId, billGroupId)
+        );
+        if (paired) return [];
+      }
+    }
+    return (this.picLinks || []).filter(
+      (r) =>
+        Utils.isPicQrWaitingBill(r, now) &&
+        Utils.samePicGroup(r.sourceGroupId, qrSourceGroupId) &&
+        !Utils.samePicGroup(r.destGroupId, billGroupId) &&
+        !this.pic4LinksBack(r.destGroupId, r.sourceGroupId)
+    );
+  }
+
+  /** Ghép bill với QR của nhóm khác: cần khớp chắc (≥4 điểm), không ghép chỉ theo số tiền. */
+  matchCrossPicQr(rule, chatId, info) {
+    if (!info) return null;
+    const candidates = this.crossPicQrRecords(chatId, rule.destGroupId);
+    if (!candidates.length) return null;
+    const record = Utils.pickMatchingQr(info, candidates, 4, Date.now(), 0);
+    const scores = Utils.describeMatchScores(info, candidates);
+    if (!record) {
+      Utils.log(`ℹ️ Pic4: không khớp chắc QR nhóm khác (${candidates.length} QR chờ) | điểm ${scores}`);
+      return null;
+    }
+    const key = (r) => [r.info?.account, r.info?.name, r.info?.bank, r.info?.amount].join('|');
+    if (candidates.some((r) => key(r) === key(record) && !Utils.samePicGroup(r.destGroupId, record.destGroupId))) {
+      Utils.log(`ℹ️ Pic4: QR #${record.seq} giống hệt nhau ở nhiều nhóm, không ghép`);
+      return null;
+    }
+    Utils.log(`🔎 Pic4: khớp QR nhóm khác #${record.seq} (${record.sourceGroupId} → ${record.destGroupId}) | điểm ${scores}`);
+    return record;
+  }
+
   matchPicQrFromInfo(rule, chatId, info) {
+    return this.matchPairedPicQr(rule, chatId, info) || this.matchCrossPicQr(rule, chatId, info);
+  }
+
+  matchPairedPicQr(rule, chatId, info) {
     const candidates = Utils.getLinkedPicQrRecords(this.picLinks, chatId, rule.destGroupId);
     if (!candidates.length) {
       Utils.log('ℹ️ Pic4: không có QR pic3/pic5 nào đang chờ bill, gửi không reply');
