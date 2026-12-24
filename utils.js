@@ -39,11 +39,11 @@ class Utils {
     if (!messageText) return false;
 
     // Tiếng Việt: đủ 4 trường (Tiền vào|Tiền ra / Tài khoản / Lúc / Nội dung CK)
-    // Hỗ trợ cả + (cộng) và - (trừ)
+    // Hỗ trợ cả + (cộng) và - (trừ); số tiền 50,000 hoặc 50.000; ngày 2026-12-24 hoặc 24/12/2026
     const vnPatterns = [
-      /(?:Tiền vào|Tiền ra):\s*[+\-−]?\s*[\d,]+\s*đ/i,
+      /(?:Tiền vào|Tiền ra):\s*[+\-−]?\s*[\d,.]+\s*đ/i,
       /Tài khoản:\s*\d+\s*tại\s*\w+/i,
-      /Lúc:\s*\d{4}-\d{2}-\d{2}\s*\d{2}:\d{2}:\d{2}/i,
+      /Lúc:\s*(?:\d{4}-\d{2}-\d{2}|\d{1,2}[\/-]\d{1,2}[\/-]\d{4})\s*\d{2}:\d{2}:\d{2}/i,
       /Nội dung CK:/i,
     ];
 
@@ -69,7 +69,7 @@ class Utils {
 
     // VN: Tiền ra hoặc số âm → trừ
     if (/Tiền\s*ra\s*:/i.test(messageText)) return false;
-    if (/(?:Tiền vào|Tiền ra):\s*[−\-]\s*[\d,]+\s*đ/i.test(messageText)) return false;
+    if (/(?:Tiền vào|Tiền ra):\s*[−\-]\s*[\d,.]+\s*đ/i.test(messageText)) return false;
     if (/Tiền vào:\s*\+/i.test(messageText)) return true;
 
     // CN: 出款 → trừ; 入款 với dấu − → trừ; còn lại 入款 → cộng
@@ -188,14 +188,14 @@ class Utils {
 
   // Format số tiền
   static formatAmount(text) {
-    const match = text.match(/\+?([\d,]+)\s*đ/);
+    const match = text.match(/\+?(\d[\d,.]*)\s*đ/);
     return match ? match[1] : null;
   }
 
   // Extract account info
   static extractAccountInfo(text) {
     const accountMatch = text.match(/Tài khoản:\s*(\d+)\s*tại\s*(\w+)/i);
-    const timeMatch = text.match(/Lúc:\s*(\d{4}-\d{2}-\d{2}\s*\d{2}:\d{2}:\d{2})/i);
+    const timeMatch = text.match(/Lúc:\s*((?:\d{4}-\d{2}-\d{2}|\d{1,2}[\/-]\d{1,2}[\/-]\d{4})\s*\d{2}:\d{2}:\d{2})/i);
     const contentMatch = text.match(/Nội dung CK:\s*(.+)/i);
 
     return {

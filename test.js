@@ -199,6 +199,28 @@ Nội dung CK: test`,
     isTx: true,
     isCredit: false,
   },
+  {
+    name: 'Mẫu số tiền dấu chấm, ngày dd/mm/yyyy, tiền vào → credit',
+    message: `Có giao dịch mới!
+- Tiền vào: +50.000 đ
+- Tài khoản: 1234567890 tại ACB
+- Tên: NGUYEN VAN A
+- Lúc: 24/12/2026 09:50:24
+- Mã tham chiếu: 2532
+- Nội dung CK: test`,
+    isTx: true,
+    isCredit: true,
+  },
+  {
+    name: 'Mẫu số tiền dấu chấm, ngày dd/mm/yyyy, tiền ra → không credit',
+    message: `Có giao dịch mới!
+- Tiền ra: -1.002.000 đ
+- Tài khoản: 1234567890 tại ACB
+- Lúc: 24/12/2026 09:44:57
+- Nội dung CK: test`,
+    isTx: true,
+    isCredit: false,
+  },
 ];
 
 creditDebitTests.forEach((t, index) => {
