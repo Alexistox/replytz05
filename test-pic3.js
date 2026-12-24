@@ -1066,7 +1066,7 @@ Utils.saveSettings = () => true;
       pic5Settings: { '-1001': [{ id: 'q', enabled: true, destGroupId: '-1002', allowed: ['555'], counter: 5, counterDate: day, sent: [4, 5].map(entry) }] },
       pic4Settings: { '-1002': [{ id: 'b', enabled: true, destGroupId: '-1001', allowed: ['555'], counter: 2, counterDate: day }] },
     },
-    picLinks: [],
+    picLinks: [{ sourceGroupId: '-1001', destGroupId: '-1002', sourceMessageId: 104, destMessageId: 204, seq: 4, createdAt: Date.now() }],
     processedMessages: new Map(),
     picFwdPinTimers: new Map(),
     reactHeart: async () => {},
@@ -1083,7 +1083,11 @@ Utils.saveSettings = () => true;
   const pinText = (gid) => Utils.buildPicFwdPinText(bot.settings, gid);
 
   assert.strictEqual(pinText('-1001'), `${dm} ↑#5       ↓#2`, 'chưa có đơn bảo trì thì không hiện ?');
+  const savedSaveLinks = Utils.savePicLinks;
+  Utils.savePicLinks = () => {};
   assert.strictEqual(await say(1, 204), true);
+  Utils.savePicLinks = savedSaveLinks;
+  assert.ok(bot.picLinks[0].maintAt, 'QR được đánh dấu bảo trì');
   assert.deepStrictEqual(out, [{ gid: '-1001', mid: 104, text: '#4 这个转不了' }]);
   assert.strictEqual(await say(2, 204), true);
   assert.strictEqual(out.length, 1, 'reply lại cùng QR thì không báo lại');
@@ -1176,6 +1180,31 @@ Utils.saveSettings = () => true;
   assert.strictEqual((await run([qr(1, '-1002', full()), qr(2, '-1003', full())], { pic5: [rule('-1003')] })).replyTo, 102, 'cặp ngược chiều được ưu tiên');
   assert.strictEqual((await run([qr(1, '-1002', full()), qr(2, '-1004', full())])).replyTo, undefined, 'QR giống nhau ở hai nhóm B');
   assert.strictEqual((await run([{ ...qr(1, '-1002', full()), sourceGroupId: '-1009' }])).replyTo, undefined, 'QR của nhóm nguồn khác');
+
+  // QR bị báo bảo trì rồi A gửi lại: bill chỉ ghép với lần gửi mới nhất
+  const now = Date.now();
+  const old = (extra = {}) => qr(1, '-1003', full(), { createdAt: now - 60000, maintAt: now - 50000, ...extra });
+  const again = (info = full(), extra = {}) => qr(2, '-1003', info, { createdAt: now - 1000, ...extra });
+  const resent = await run([old(), again()]);
+  assert.strictEqual(resent.replyTo, 102, 'bill reply lần gửi mới');
+  assert.deepStrictEqual(resent.reacts.sort(), ['-1001/102👌', '-1003/202👌', '-1003/50👌'].sort(), 'không đụng QR đã 👎');
+  assert.ok(!resent.bot.picLinks[0].billedAt && resent.bot.picLinks[1].billedAt);
+  const noName = mkInfo({ amount: 500000, account: '0123456789' });
+  assert.strictEqual((await run([old(), again(noName)])).replyTo, 102, 'lần mới đọc thiếu tên vẫn được chọn');
+  assert.strictEqual((await run([old(), again(mkInfo({ ...full(), bank: 'TECHCOMBANK' }))])).replyTo, 102, 'lần mới đọc khác ngân hàng');
+  assert.strictEqual((await run([old(), again()], { info: mkInfo({ amount: 500000 }) })).replyTo, 102, 'bill chỉ đọc được số tiền');
+  assert.strictEqual((await run([old(), again(full(), { maintAt: now })])).replyTo, 102, 'cả hai lần đều bảo trì thì lấy lần mới');
+  assert.strictEqual((await run([old(), again(full(), { billedAt: now })])).replyTo, undefined, 'lần mới đã có bill thì không quay lại QR 👎');
+  assert.strictEqual((await run([old()])).replyTo, 101, 'chưa gửi lại thì vẫn ghép QR cũ');
+  assert.strictEqual((await run([old(), again(full(), { destWithdrawn: true })])).replyTo, 101, 'lần gửi lại đã thu hồi');
+  assert.strictEqual((await run([old(), again(mkInfo({ amount: 700000, account: '0123456789' }))])).replyTo, 101, 'cùng STK khác số tiền là đơn khác');
+  // Ca thật 24/12: lần gửi lại đọc nhầm tên nên từng bị QR 👎 hơn điểm
+  assert.strictEqual((await run([old(), again(mkInfo({ ...full(), name: 'VIKKI' }))])).replyTo, 102, 'lần mới đọc nhầm tên');
+  assert.ok(Utils.isSamePicQr({ amount: 60000, account: '08990593363', name: 'A B' }, { amount: 60000, account: '8990593363', name: 'A B' }));
+  assert.ok(Utils.isSamePicQr({ amount: 70000, account: '912094745700001', name: 'A B' }, { amount: 70000, account: '912094845700001', name: 'A B' }));
+  assert.ok(!Utils.isSamePicQr({ amount: 70000, account: '912094745700001', name: 'A B' }, { amount: 70000, account: '912094845700001', name: 'C D' }));
+  const byPin = await run([qr(1, '-1002', full(), { createdAt: now - 60000 }), qr(2, '-1002', noName, { createdAt: now - 1000 })]);
+  assert.strictEqual(byPin.replyTo, 102, 'nhận ra bảo trì qua dấu ở tin ghim, cả khi bill từ nhóm thứ ba');
   [Utils.savePicLinks, Utils.classifyAndExtractVnBillOpenAI] = saved;
 }
 

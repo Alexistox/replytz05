@@ -3526,6 +3526,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       }
       if (!mapping) return false;
 
+      if (link && !link.maintAt) {
+        link.maintAt = Date.now();
+        Utils.savePicLinks(this.picLinks);
+      }
+
       const { sourceGroupId, sourceMsgId, seq } = mapping;
       const maintKey = `pic3maint_${sourceGroupId}_${sourceMsgId}`;
       if (this.processedMessages.has(maintKey)) {
@@ -7192,7 +7197,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
   /** Ghép bill với QR của nhóm khác: cần khớp chắc (≥4 điểm), không ghép chỉ theo số tiền. */
   matchCrossPicQr(rule, chatId, info) {
     if (!info) return null;
-    const candidates = this.crossPicQrRecords(chatId, rule.destGroupId);
+    const candidates = this.dropResentMaintQr(this.crossPicQrRecords(chatId, rule.destGroupId));
     if (!candidates.length) return null;
     const record = Utils.pickMatchingQr(info, candidates, 4, Date.now(), 0);
     const scores = Utils.describeMatchScores(info, candidates);
@@ -7209,12 +7214,53 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
     return record;
   }
 
+  /** QR đã bị B báo bảo trì (转不了 + 👎). */
+  isPicQrMaint(record) {
+    if (record.maintAt) return true;
+    return ['pic3Settings', 'pic5Settings'].some((settingsKey) =>
+      Object.values(this.settings[settingsKey] || {}).some((rules) =>
+        (Array.isArray(rules) ? rules : []).some(
+          (rule) =>
+            rule &&
+            Array.isArray(rule.sent) &&
+            Utils.samePicGroup(rule.destGroupId, record.destGroupId) &&
+            rule.sent.some(
+              (e) =>
+                e &&
+                e.maint &&
+                Number(e.destMessageId) === Number(record.destMessageId) &&
+                Utils.samePicGroup(e.sourceGroupId, record.sourceGroupId)
+            )
+        )
+      )
+    );
+  }
+
+  /** Bỏ QR đã báo bảo trì khi A đã gửi lại chính QR đó: bill chỉ được ghép với lần gửi mới. */
+  dropResentMaintQr(candidates) {
+    return candidates.filter((old) => {
+      if (!this.isPicQrMaint(old)) return true;
+      const newer = (this.picLinks || []).find(
+        (r) =>
+          r &&
+          r !== old &&
+          !r.destWithdrawn &&
+          (r.createdAt || 0) > (old.createdAt || 0) &&
+          Utils.samePicGroup(r.sourceGroupId, old.sourceGroupId) &&
+          Utils.samePicGroup(r.destGroupId, old.destGroupId) &&
+          Utils.isSamePicQr(r.info, old.info)
+      );
+      if (newer) Utils.log(`⏭️ Pic4: bỏ QR bảo trì #${old.seq}, đã gửi lại thành #${newer.seq}`);
+      return !newer;
+    });
+  }
+
   matchPicQrFromInfo(rule, chatId, info) {
     return this.matchPairedPicQr(rule, chatId, info) || this.matchCrossPicQr(rule, chatId, info);
   }
 
   matchPairedPicQr(rule, chatId, info) {
-    const candidates = Utils.getLinkedPicQrRecords(this.picLinks, chatId, rule.destGroupId);
+    const candidates = this.dropResentMaintQr(Utils.getLinkedPicQrRecords(this.picLinks, chatId, rule.destGroupId));
     if (!candidates.length) {
       Utils.log('ℹ️ Pic4: không có QR pic3/pic5 nào đang chờ bill, gửi không reply');
       return null;

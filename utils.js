@@ -2389,6 +2389,16 @@ class Utils {
     return missing;
   }
 
+  /** Hai lần gửi của cùng một QR: cùng STK, số tiền không trái nhau. STK đọc lệch một số thì tên và số tiền phải trùng; không có STK thì thêm cả ngân hàng. */
+  static isSamePicQr(a, b) {
+    if (!a || !b) return false;
+    if (a.amount && b.amount && a.amount !== b.amount) return false;
+    if (a.account && a.account === b.account) return true;
+    if (!a.name || !a.amount || a.name !== b.name || a.amount !== b.amount) return false;
+    if (a.account && b.account) return Utils.accountsConsistent(a.account, b.account) === 'near';
+    return Boolean(a.bank && a.bank === b.bank);
+  }
+
   /** QR còn chờ bill: chưa có bill, chưa thu hồi, đã đọc được thông tin và chưa quá cũ. */
   static isPicQrWaitingBill(record, now = Date.now(), maxAgeMs = 72 * 3600 * 1000) {
     return Boolean(
