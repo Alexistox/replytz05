@@ -8916,7 +8916,7 @@ process.on('unhandledRejection', (reason, promise) => {
 
 process.on('uncaughtException', (error) => {
   Utils.log('❌ Uncaught Exception:', error);
-  process.exit(1);
+  shutdownStorage().finally(() => process.exit(1));
 });
 
 // Start bot

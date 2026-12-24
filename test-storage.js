@@ -69,7 +69,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.strictEqual(await Storage.init(files, { db }), true);
   const sdocs = db.cols.get('settings');
   assert.deepStrictEqual([...sdocs.keys()].sort(), ['calEnabled', 'groupSettings']);
-  assert.deepStrictEqual(sdocs.get('groupSettings').value, { '-100': { replyEnabled: true } });
+  const gdocs = db.cols.get('groups');
+  assert.deepStrictEqual(gdocs.get('-100').groupSettings, { replyEnabled: true }, 'mỗi nhóm một document');
   assert.strictEqual(sdocs.get('calEnabled').value, true);
   const ldocs = db.cols.get('pic_links');
   assert.deepStrictEqual([...ldocs.keys()].sort(), ['1', '2']);
@@ -85,8 +86,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   }
   assert.strictEqual(db.writes, 0, 'chưa ghi ngay');
   await sleep(1300);
-  assert.strictEqual(db.writes, 1, 'chỉ groupSettings đổi');
-  assert.strictEqual(sdocs.get('groupSettings').value['-100'].n, 19);
+  assert.strictEqual(db.writes, 1, 'chỉ nhóm -100 đổi');
+  assert.strictEqual(gdocs.get('-100').groupSettings.n, 19);
   delete cur.calEnabled;
   Utils.saveSettings(cur);
   await Storage.flush();
@@ -105,11 +106,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(files['pic-links'], 'utf8')), [{ id: 2 }, { id: 3, qrDecoded: true }]);
 
   // 6. File mới hơn Mongo rất nhiều (Mongo từng lỗi): giữ file
-  for (const d of sdocs.values()) d.updatedAt = new Date(Date.now() - 3600 * 1000);
-  fs.writeFileSync(settingsFile, JSON.stringify({ offline: true }));
+  const age = (d, ms = 3600 * 1000) => {
+    for (const name of ['settings', 'groups']) for (const x of d.cols.get(name).values()) x.updatedAt = new Date(Date.now() - ms);
+  };
+  age(db);
+  const offline = { offline: true, groupSettings: { '-100': { n: 20 } } };
+  fs.writeFileSync(settingsFile, JSON.stringify(offline));
   assert.strictEqual(await Storage.init(files, { db }), true);
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')), { offline: true });
-  assert.deepStrictEqual([...sdocs.keys()], ['offline']);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')), offline);
+  assert.deepStrictEqual([...sdocs.keys()].sort(), ['groupSettings', 'offline']);
+  assert.strictEqual(gdocs.get('-100').groupSettings.n, 20);
 
   // 7. Di chuyển từ bản JSON cũ (collection kv)
   const db2 = fakeDb();
@@ -137,6 +143,88 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.deepStrictEqual([...db2.cols.get('settings').keys()], ['down']);
   assert.strictEqual(Storage.status().pending, 0);
   if (Storage.retryTimer) clearTimeout(Storage.retryTimer);
+
+  // 9. Cài đặt nhóm: nâng cấp từ bản gộp chung, khởi động lại phải y nguyên
+  const real = {
+    adminUsers: ['1', '2'],
+    calEnabled: true,
+    groupSettings: { '-1': { replyEnabled: true, replyStk: '99' }, '-2': { replyEnabled: false } },
+    pic2Settings: { '-1': [{ id: 'a', enabled: true }] },
+    pic3Settings: {},
+    pic5Settings: { '-1': [{ id: 'b', enabled: true, destGroupId: '-2', counter: 7 }] },
+    forwardRules: [
+      { sourceGroupId: '-1', destGroupId: '-2', trigger: '1' },
+      { sourceGroupId: '-3', destGroupId: '-1', trigger: '2' },
+      { sourceGroupId: '-1', destGroupId: '-3', trigger: '3' },
+      { destGroupId: '-4', trigger: 'rule cũ thiếu nhóm nguồn' },
+    ],
+    forward2Rules: [{ destGroupId: '-2', trigger: 'x' }],
+  };
+  const read = () => JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+  const quiet = async (fn) => {
+    const seen = [];
+    console.log = (...a) => seen.push(a.join(' '));
+    try { await fn(); } finally { console.log = origLog; }
+    return seen.join('\n');
+  };
+  const db3 = fakeDb();
+  db3.collection('settings');
+  for (const [k, value] of Object.entries(real)) db3.cols.get('settings').set(k, { _id: k, value, updatedAt: new Date() });
+  fs.unlinkSync(settingsFile);
+  await Storage.init(files, { db: db3 });
+  assert.deepStrictEqual(read(), real);
+  const g3 = db3.cols.get('groups');
+  assert.deepStrictEqual([...g3.keys()].sort(), ['-1', '-2', '-3']);
+  assert.strictEqual(g3.get('-1').pic5Settings[0].counter, 7);
+  assert.strictEqual(g3.get('-1').forwardRules.length, 2);
+  assert.deepStrictEqual(db3.cols.get('settings').get('groupSettings').value, {});
+  fs.unlinkSync(settingsFile);
+  db3.writes = 0;
+  await Storage.init(files, { db: db3 });
+  assert.deepStrictEqual(read(), real, 'mất file vẫn khôi phục đủ, đúng thứ tự rule');
+  assert.strictEqual(db3.writes, 0, 'khởi động lại không ghi gì');
+
+  // Đổi một nhóm chỉ ghi document của nhóm đó; tắt hết thì document mất
+  const live = read();
+  live.pic5Settings['-1'][0].counter = 8;
+  Utils.saveSettings(live);
+  await Storage.flush();
+  assert.strictEqual(db3.writes, 1);
+  live.forwardRules.splice(1, 1);
+  Utils.saveSettings(live);
+  await Storage.flush();
+  assert(!g3.has('-3'));
+
+  // Bot bị tắt ngang trước khi kịp đẩy lên: thay đổi cuối trong file không bị mất
+  await sleep(20);
+  live.groupSettings['-2'].replyEnabled = true;
+  Utils.saveSettings(live);
+  Storage.pending.clear();
+  await Storage.init(files, { db: db3 });
+  assert.strictEqual(read().groupSettings['-2'].replyEnabled, true);
+  assert.strictEqual(g3.get('-2').groupSettings.replyEnabled, true);
+
+  // File bị ghi đè bằng dữ liệu test/mặc định: giữ MongoDB, cất file lạ
+  const good = read();
+  for (const bad of [{ pic3Settings: { '-1001': [] } }, { ...config.defaultSettings }, { adminUsers: ['1'], groupSettings: { '-9': {} } }]) {
+    age(db3);
+    fs.writeFileSync(settingsFile, JSON.stringify(bad));
+    const out = await quiet(() => Storage.init(files, { db: db3 }));
+    assert(/🛡️ settings/.test(out), out);
+    assert.deepStrictEqual(read(), good);
+    assert.deepStrictEqual(db3.cols.get('settings').get('adminUsers').value, ['1', '2']);
+  }
+  assert.strictEqual(fs.readdirSync(tmp).filter((f) => f.includes('.rejected-')).length, 3);
+
+  // Nâng cấp đứt giữa chừng: `groups` đã ghi nhưng `settings` còn bản gộp
+  const db4 = fakeDb();
+  db4.collection('settings');
+  db4.collection('groups');
+  for (const [k, value] of Object.entries(real)) db4.cols.get('settings').set(k, { _id: k, value, updatedAt: new Date() });
+  db4.cols.get('groups').set('-1', { _id: '-1', groupSettings: { replyEnabled: false }, forwardRules: [{ order: 0, rule: real.forwardRules[0] }], updatedAt: new Date() });
+  fs.unlinkSync(settingsFile);
+  await Storage.init(files, { db: db4 });
+  assert.deepStrictEqual(read(), real);
 
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log('storage tests OK');

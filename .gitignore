@@ -94,3 +94,4 @@ Thumbs.db
 # Pic3↔Pic4 link data
 pic-links.json
 pic-debug/
+settings.json.rejected-*

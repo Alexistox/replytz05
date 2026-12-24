@@ -5,11 +5,25 @@ const config = require('./config');
 const LEGACY_COLLECTION = 'kv';
 const DEBOUNCE_MS = 1000;
 const RETRY_MS = 30000;
-const FILE_NEWER_MS = 60000;
+const GROUPS_COLLECTION = 'groups';
+
+// Cài đặt theo nhóm: mỗi nhóm là một document trong collection `groups`, gom mọi lệnh đang bật của nhóm đó.
+const GROUP_MAPS = [
+  'groupSettings',
+  'pic2Settings',
+  'pic3Settings',
+  'pic4Settings',
+  'pic5Settings',
+  'pic5QrRemarksByGroup',
+  'mirrorTriggers',
+  'picFwdPins',
+];
+// Danh sách rule: nhóm sở hữu rule nằm trong một trường của rule
+const GROUP_LISTS = { forwardRules: 'sourceGroupId', forward2Rules: 'destGroupId' };
 
 // Mỗi key: collection riêng, mỗi mục là một document (xem được như bảng trong Compass/Atlas)
 const KEYS = {
-  settings: { collection: 'settings', toEntries: settingsToEntries, fromEntries: settingsFromEntries },
+  settings: { collection: 'settings', extra: [GROUPS_COLLECTION], toEntries: settingsToEntries, fromEntries: settingsFromEntries, lossReason: settingsLossReason },
   'pic-links': { collection: 'pic_links', toEntries: linksToEntries, fromEntries: linksFromEntries },
 };
 
@@ -25,15 +39,84 @@ function hashOf(value) {
   return crypto.createHash('sha1').update(JSON.stringify(value)).digest('hex');
 }
 
-// settings.json -> mỗi khóa cấp 1 (groupSettings, pic3Settings...) là một document {_id, value}
+const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+// settings.json -> cài đặt chung: mỗi khóa một document {_id, value} trong `settings`;
+// cài đặt theo nhóm: mỗi nhóm một document {_id: groupId, pic5Settings, forwardRules...} trong `groups`.
+// Khóa đã tách vẫn giữ một document {split: 'groups'} trong `settings`, phần không gắn được với nhóm nào nằm ở value.
 function settingsToEntries(obj) {
-  return Object.keys(obj || {}).map((k) => ({ _id: k, value: obj[k] === undefined ? null : obj[k] }));
+  const out = [];
+  const groups = new Map();
+  const groupDoc = (id) => {
+    if (!groups.has(id)) groups.set(id, { _id: id });
+    return groups.get(id);
+  };
+  for (const k of Object.keys(obj || {})) {
+    const v = obj[k];
+    if (GROUP_MAPS.includes(k) && isPlainObject(v)) {
+      for (const [gid, item] of Object.entries(v)) groupDoc(gid)[k] = item === undefined ? null : item;
+      out.push({ _id: k, value: {}, split: GROUPS_COLLECTION });
+    } else if (GROUP_LISTS[k] && Array.isArray(v)) {
+      const rest = [];
+      v.forEach((rule, order) => {
+        const gid = rule && rule[GROUP_LISTS[k]];
+        if (!gid) {
+          rest.push({ order, rule });
+          return;
+        }
+        const doc = groupDoc(String(gid));
+        (doc[k] = doc[k] || []).push({ order, rule });
+      });
+      out.push({ _id: k, value: rest, split: GROUPS_COLLECTION });
+    } else {
+      out.push({ _id: k, value: v === undefined ? null : v });
+    }
+  }
+  return [...[...groups.values()].map((d) => ({ col: GROUPS_COLLECTION, doc: d })), ...out];
 }
 
-function settingsFromEntries(docs) {
+function settingsFromEntries(docs, extra = {}) {
   const out = {};
-  for (const d of docs) out[d._id] = d.value;
+  const lists = {};
+  const split = new Set(docs.filter((d) => d.split).map((d) => d._id));
+  for (const d of docs) {
+    if (d.split && GROUP_LISTS[d._id]) lists[d._id] = [...(d.value || [])];
+    else out[d._id] = d.split ? { ...d.value } : d.value;
+  }
+  for (const g of extra[GROUPS_COLLECTION] || []) {
+    for (const k of GROUP_MAPS) {
+      // Khóa chưa tách trong `settings` (nâng cấp dở dang) thì dùng bản gộp ở đó
+      if (g[k] === undefined || !split.has(k)) continue;
+      out[k][g._id] = g[k];
+    }
+    for (const k of Object.keys(GROUP_LISTS)) {
+      if (g[k] && lists[k]) lists[k].push(...g[k]);
+    }
+  }
+  for (const [k, items] of Object.entries(lists)) {
+    out[k] = items.sort((a, b) => a.order - b.order).map((x) => x.rule);
+  }
   return out;
+}
+
+function settingsGroupIds(obj) {
+  const ids = new Set();
+  for (const k of GROUP_MAPS) if (isPlainObject(obj?.[k])) Object.keys(obj[k]).forEach((id) => ids.add(id));
+  for (const [k, field] of Object.entries(GROUP_LISTS)) {
+    if (Array.isArray(obj?.[k])) obj[k].forEach((r) => r && r[field] && ids.add(String(r[field])));
+  }
+  return ids;
+}
+
+// File bị ghi đè bằng dữ liệu test hoặc mặc định: mất hết admin hoặc mất quá nửa số nhóm so với MongoDB
+function settingsLossReason(fileValue, mongoValue) {
+  if (!isPlainObject(fileValue)) return 'sai định dạng';
+  const admins = (v) => (Array.isArray(v?.adminUsers) ? v.adminUsers.length : 0);
+  if (admins(mongoValue) > 0 && admins(fileValue) === 0) return 'không còn admin nào';
+  const before = settingsGroupIds(mongoValue);
+  const after = settingsGroupIds(fileValue);
+  const lost = [...before].filter((id) => !after.has(id)).length;
+  return lost * 2 > before.size ? `mất ${lost}/${before.size} nhóm` : null;
 }
 
 // pic-links.json -> mỗi liên kết QR/bill là một document (giữ nguyên các trường của bản ghi)
@@ -119,14 +202,13 @@ class MongoStorage {
     return false;
   }
 
-  col(key) {
-    return this.db.collection(KEYS[key].collection);
-  }
-
   async syncKey(key) {
     const file = this.files[key];
     const def = KEYS[key];
-    const docs = await this.col(key).find({}).toArray();
+    const docs = await this.db.collection(def.collection).find({}).toArray();
+    const extra = {};
+    for (const name of def.extra || []) extra[name] = await this.db.collection(name).find({}).toArray();
+    const allDocs = [[def.collection, docs], ...Object.entries(extra)].flatMap(([col, list]) => list.map((doc) => ({ col, doc })));
 
     let fileMtime = 0;
     let fileValue;
@@ -142,8 +224,8 @@ class MongoStorage {
     let mongoValue;
     let mongoTime = 0;
     if (docs.length > 0) {
-      mongoValue = def.fromEntries(docs);
-      for (const d of docs) {
+      mongoValue = def.fromEntries(docs, extra);
+      for (const { doc: d } of allDocs) {
         const t = d.updatedAt ? new Date(d.updatedAt).getTime() : 0;
         if (t > mongoTime) mongoTime = t;
       }
@@ -161,12 +243,27 @@ class MongoStorage {
       }
     }
 
-    this.synced.set(key, new Map(docs.map((d) => [String(d._id), { hash: this.entryHash(key, d), id: d._id }])));
+    this.synced.set(
+      key,
+      new Map(allDocs.map(({ col, doc }) => [`${col}/${doc._id}`, { hash: this.entryHash(key, doc), id: doc._id, col }]))
+    );
 
-    const fileNewer = fileValue !== undefined && fileMtime > mongoTime + FILE_NEWER_MS;
+    // MongoDB luôn được ghi sau file, nên file mới hơn nghĩa là còn thay đổi chưa kịp đẩy lên (bot bị tắt ngang, Mongo lỗi).
+    let fileNewer = fileValue !== undefined && fileMtime > mongoTime;
+    if (fileNewer && mongoValue !== undefined && def.lossReason) {
+      const reason = def.lossReason(fileValue, mongoValue);
+      if (reason) {
+        const aside = `${file}.rejected-${Date.now()}`;
+        fs.copyFileSync(file, aside);
+        log(`🛡️ ${key}: file local bất thường (${reason}), giữ cài đặt trên MongoDB. Bản file cất ở ${aside}`);
+        fileNewer = false;
+      }
+    }
     if (mongoValue !== undefined && !fileNewer) {
       this.writeFile(file, key, mongoValue);
-      if (docs.length === 0) await this.writeEntries(key, mongoValue);
+      if (mongoTime > 0) fs.utimesSync(file, new Date(mongoTime), new Date(mongoTime));
+      // Bản cũ (kv, hoặc cài đặt nhóm còn gộp chung) được chuyển sang cấu trúc hiện tại; giống nhau thì không ghi gì
+      await this.writeEntries(key, mongoValue);
       log(`🍃 Nạp ${key} từ MongoDB`);
       return;
     }
@@ -181,7 +278,7 @@ class MongoStorage {
 
   entryHash(key, entry) {
     const { updatedAt, ...rest } = entry;
-    return hashOf(rest);
+    return hashOf(Object.keys(rest).sort().map((k) => [k, rest[k]]));
   }
 
   writeFile(file, key, value) {
@@ -194,20 +291,28 @@ class MongoStorage {
     const entries = KEYS[key].toEntries(value);
     const synced = this.synced.get(key) || new Map();
     const next = new Map();
-    const ops = [];
     const now = new Date();
-    for (const e of entries) {
-      const id = String(e._id);
-      const h = this.entryHash(key, e);
-      next.set(id, { hash: h, id: e._id });
+    const main = KEYS[key].collection;
+    const upserts = new Map(); // collection -> ops
+    const deletes = new Map();
+    const add = (map, col, op) => map.set(col, [...(map.get(col) || []), op]);
+    for (const item of entries) {
+      const { col, doc } = item.col && item.doc ? item : { col: main, doc: item };
+      const id = `${col}/${doc._id}`;
+      const h = this.entryHash(key, doc);
+      next.set(id, { hash: h, id: doc._id, col });
       if (synced.get(id)?.hash !== h) {
-        ops.push({ replaceOne: { filter: { _id: e._id }, replacement: { ...e, updatedAt: now }, upsert: true } });
+        add(upserts, col, { replaceOne: { filter: { _id: doc._id }, replacement: { ...doc, updatedAt: now }, upsert: true } });
       }
     }
     for (const [id, old] of synced) {
-      if (!next.has(id)) ops.push({ deleteOne: { filter: { _id: old.id } } });
+      if (!next.has(id)) add(deletes, old.col, { deleteOne: { filter: { _id: old.id } } });
     }
-    if (ops.length > 0) await this.col(key).bulkWrite(ops, { ordered: false });
+    // Ghi `groups` trước `settings`, xóa sau cùng: đứt giữa chừng vẫn không mất cài đặt nhóm
+    const order = (map) => [...map].sort(([a], [b]) => (a === main) - (b === main));
+    for (const [col, ops] of [...order(upserts), ...order(deletes)]) {
+      await this.db.collection(col).bulkWrite(ops, { ordered: false });
+    }
     this.synced.set(key, next);
     this.lastSyncAt = Date.now();
     this.lastError = null;
