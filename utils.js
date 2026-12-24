@@ -1200,6 +1200,13 @@ class Utils {
     return Number(rule.counter) || 0;
   }
 
+  /** Số QR bị báo bảo trì trong ngày VN hiện tại mà chưa có bill. */
+  static picFwdMaintToday(rule, now = Date.now()) {
+    if (!rule || !Array.isArray(rule.sent)) return 0;
+    if (rule.counterDate && rule.counterDate !== Utils.vnDateKey(now)) return 0;
+    return rule.sent.filter((e) => e && e.maint).length;
+  }
+
   /** Mili giây còn lại tới 0h giờ Việt Nam. */
   static msUntilNextVnMidnight(now = Date.now()) {
     const vn = Number(now) + 7 * 3600 * 1000;
@@ -1228,6 +1235,7 @@ class Utils {
   static picFwdPinCounts(settings, groupId, now = Date.now()) {
     let sent = 0;
     let received = 0;
+    let maint = 0;
     let qrSource = false;
     for (const key of ['pic3Settings', 'pic5Settings', 'pic4Settings']) {
       const all = settings?.[key] || {};
@@ -1236,6 +1244,12 @@ class Utils {
         for (const rule of rules) {
           if (!rule || rule.enabled === false) continue;
           const n = Utils.picFwdCounterToday(rule, now);
+          if (
+            key !== 'pic4Settings' &&
+            (Utils.samePicGroup(sourceId, groupId) || Utils.samePicGroup(rule.destGroupId, groupId))
+          ) {
+            maint += Utils.picFwdMaintToday(rule, now);
+          }
           if (Utils.samePicGroup(sourceId, groupId)) {
             sent += n;
             if (key !== 'pic4Settings') qrSource = true;
@@ -1245,16 +1259,17 @@ class Utils {
         }
       }
     }
-    return { sent, received, qrSource };
+    return { sent, received, qrSource, maint };
   }
 
-  /** Tin ghim: dd/mm rồi số ảnh, cùng một dòng. Nhóm gửi QR hiện ↑ trước, nhóm chỉ nhận QR hiện ↓ trước. */
+  /** Tin ghim: dd/mm rồi số ảnh, thêm ?x nếu có x đơn bảo trì, cùng một dòng. Nhóm gửi QR hiện ↑ trước, nhóm chỉ nhận QR hiện ↓ trước. */
   static buildPicFwdPinText(settings, groupId, now = Date.now()) {
-    const { sent, received, qrSource } = Utils.picFwdPinCounts(settings, groupId, now);
+    const { sent, received, qrSource, maint } = Utils.picFwdPinCounts(settings, groupId, now);
     const key = Utils.vnDateKey(now);
     const day = `${key.slice(8, 10)}/${key.slice(5, 7)}`;
-    if (qrSource) return `${day} ↑#${sent}       ↓#${received}`;
-    return `${day} ↓#${received}       ↑#${sent}`;
+    const tail = maint > 0 ? `       ?${maint}` : '';
+    if (qrSource) return `${day} ↑#${sent}       ↓#${received}${tail}`;
+    return `${day} ↓#${received}       ↑#${sent}${tail}`;
   }
 
   /** Bản ghi tin ghim đã lưu cho nhóm A, khớp cả id dạng -100…. */

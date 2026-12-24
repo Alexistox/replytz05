@@ -1048,6 +1048,74 @@ Utils.saveSettings = () => true;
   assert.strictEqual(Utils.nextPicFwdSeq(kept, day), 1);
 }
 
+{
+  // ?x ở tin ghim: đơn bảo trì trong ngày, và tin báo sang A có số của QR
+  const prevPin = process.env.PIC_FWD_PIN_MS;
+  process.env.PIC_FWD_PIN_MS = '20';
+  const day = Utils.vnDateKey();
+  const dm = `${day.slice(8, 10)}/${day.slice(5, 7)}`;
+  const entry = (seq) => ({ seq, destMessageId: 200 + seq, sourceGroupId: '-1001', sourceMessageId: 100 + seq });
+  const out = [];
+  const pinEdits = [];
+  const maintSrc = src.slice(src.indexOf('  async checkPic3MaintenanceReply(message)'), src.indexOf('  async checkForwardMirrorReply(message)'));
+  const M = new Function('Utils', 'T', `return class extends T {${maintSrc}};`)(Utils, T);
+  const bot = Object.assign(new M(), {
+    settings: {
+      picFwdPinGroups: ['-1001', '-1002'],
+      picFwdPins: { '-1001': { messageId: 1, text: 'x', date: day }, '-1002': { messageId: 2, text: 'x', date: day } },
+      pic5Settings: { '-1001': [{ id: 'q', enabled: true, destGroupId: '-1002', allowed: ['555'], counter: 5, counterDate: day, sent: [4, 5].map(entry) }] },
+      pic4Settings: { '-1002': [{ id: 'b', enabled: true, destGroupId: '-1001', allowed: ['555'], counter: 2, counterDate: day }] },
+    },
+    picLinks: [],
+    processedMessages: new Map(),
+    picFwdPinTimers: new Map(),
+    reactHeart: async () => {},
+    picFwdMessageFromSelf: async () => true,
+    isPicFwdOutbound: () => false,
+    sendForwardMirrorReply: async (gid, mid, text) => { out.push({ gid, mid, text }); return { sentId: 9, peerGid: gid, replyTo: mid }; },
+    client: {
+      editMessage: async (to, o) => { pinEdits.push({ to: String(to), text: o.text }); },
+      deleteMessages: async () => {},
+    },
+  });
+  const rule = bot.settings.pic5Settings['-1001'][0];
+  const say = (id, replyTo) => bot.checkPic3MaintenanceReply({ id, chatId: '-1002', message: 'Bảo trì', replyTo: { replyToMsgId: replyTo } });
+  const pinText = (gid) => Utils.buildPicFwdPinText(bot.settings, gid);
+
+  assert.strictEqual(pinText('-1001'), `${dm} ↑#5       ↓#2`, 'chưa có đơn bảo trì thì không hiện ?');
+  assert.strictEqual(await say(1, 204), true);
+  assert.deepStrictEqual(out, [{ gid: '-1001', mid: 104, text: '#4 这个转不了' }]);
+  assert.strictEqual(await say(2, 204), true);
+  assert.strictEqual(out.length, 1, 'reply lại cùng QR thì không báo lại');
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepStrictEqual(Object.fromEntries(pinEdits.map((e) => [e.to, e.text])), {
+    '-1001': `${dm} ↑#5       ↓#2       ?1`,
+    '-1002': `${dm} ↓#5       ↑#2       ?1`,
+  });
+  await say(3, 205);
+  assert.ok(pinText('-1002').endsWith('?2'));
+
+  // Tin báo của chính bot không được tính là số bill Pic4
+  await bot.notePicFwdOwnSeqMessage({ id: 9, chatId: '-1001', message: '#40 这个转不了', date: Date.now() / 1000 });
+  assert.strictEqual(bot.settings.pic4Settings['-1002'][0].counter, 2);
+  assert.strictEqual(Utils.nextPicFwdSeq(bot.settings.pic4Settings['-1002'][0]), 3);
+
+  // Có bill thì trừ
+  assert.strictEqual(bot.setPicFwdMaint('-1001', 104, '-1002', 204, false), true);
+  assert.ok(pinText('-1001').endsWith('?1'));
+  // Xoá tin QR thì trừ
+  await bot.handlePicFwdDeleted('-1002', [205]);
+  assert.strictEqual(pinText('-1001'), `${dm} ↑#5       ↓#2`);
+
+  // Qua ngày thì về 0
+  rule.sent = [{ ...entry(5), maint: true }];
+  assert.strictEqual(Utils.picFwdMaintToday(rule), 1);
+  assert.strictEqual(Utils.picFwdMaintToday(rule, Date.now() + 24 * 3600 * 1000), 0);
+  for (const timer of bot.picFwdPinTimers.values()) clearTimeout(timer);
+  if (prevPin === undefined) delete process.env.PIC_FWD_PIN_MS;
+  else process.env.PIC_FWD_PIN_MS = prevPin;
+}
+
 console.log('pic3 tests OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

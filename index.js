@@ -3470,7 +3470,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
    * @returns {boolean} true nếu đã mirror (hoặc đã xử lý/skip có chủ đích)
    */
   /**
-   * Pic3: ở nhóm B reply tin bot bằng "bảo trì" / "không chuyển được" → reply tin gốc ở A: 这个转不了.
+   * Pic3: ở nhóm B reply tin bot bằng "bảo trì" / "không chuyển được" → reply tin gốc ở A: #<số QR> 这个转不了.
    * @returns {boolean} true nếu đã xử lý (hoặc đã gửi trước đó)
    */
   async checkPic3MaintenanceReply(message) {
@@ -3537,8 +3537,11 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         `🛠️ Pic bảo trì: B ${destChatId}/${replyToMsgId}${seq != null ? ` #${seq}` : ''} "${text}" → A ${sourceGroupId}/${sourceMsgId}`
       );
 
-      const result = await this.sendForwardMirrorReply(sourceGroupId, sourceMsgId, '这个转不了');
+      // Số của QR đứng đầu tin: bot chỉ coi `#N` ở cuối tin là số thứ tự, nên không làm lệch số bill Pic4.
+      const notice = Number(seq) > 0 ? `#${seq} 这个转不了` : '这个转不了';
+      const result = await this.sendForwardMirrorReply(sourceGroupId, sourceMsgId, notice);
       this.processedMessages.set(maintKey, Date.now());
+      this.setPicFwdMaint(sourceGroupId, sourceMsgId, destChatId, replyId, true);
       await this.reactHeart(result.peerGid, sourceMsgId, '👎');
       if (message.id != null) {
         await this.reactHeart(destChatId, message.id, '👌');
@@ -6889,6 +6892,7 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
       linked.billChatId = String(chatId);
       linked.billMessageId = message.id;
       Utils.savePicLinks(this.picLinks);
+      this.setPicFwdMaint(linked.sourceGroupId, linked.sourceMessageId, linked.destGroupId, linked.destMessageId, false);
       Utils.log(`🔗 ${kind.label} #${seq}: bill reply QR ${linked.sourceGroupId}/${linked.sourceMessageId} (#${linked.seq})`);
       const emoji = this.picLinkReaction();
       if (emoji) {
@@ -7850,6 +7854,10 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
             const entry = fromDest || fromManual || fromSource;
             if (!entry) break;
             changed = true;
+            if (entry.maint) {
+              this.schedulePicFwdPinUpdate(entry.sourceGroupId);
+              this.schedulePicFwdPinUpdate(rule.destGroupId);
+            }
             const seqLabel = Number(entry.seq) > 0 ? `#${entry.seq}` : 'không còn #';
             Utils.log(
               `🗑️ ${kind.label} ${seqLabel}: tin ${fromDest ? 'ở nhóm đích' : fromManual ? 'tự thêm' : 'gốc'} bị xoá → số ${entry.seq || '-'} được dùng lại cho tin sau`
@@ -8311,6 +8319,33 @@ Reply vào tin nhắn cần chuyển và nhập ${Utils.hasEmoji(trigger) ? `emo
         : `✅ Đã tắt ghim: ${parsed.ids.map((id) => this.picFwdPinTimerKey(id)).join(', ')}`
     );
     Utils.log(`📌 /pin ${action}: ${changed.join(', ') || '(không đổi)'}`);
+  }
+
+  /** Đánh dấu / bỏ dấu bảo trì trên QR đã gửi hôm nay, rồi cập nhật ?x ở tin ghim hai nhóm. */
+  setPicFwdMaint(sourceGroupId, sourceMsgId, destGroupId, destMsgId, on) {
+    for (const settingsKey of ['pic3Settings', 'pic5Settings']) {
+      for (const rules of Object.values(this.settings[settingsKey] || {})) {
+        for (const rule of Array.isArray(rules) ? rules : []) {
+          if (!rule || !Array.isArray(rule.sent) || !Utils.samePicGroup(rule.destGroupId, destGroupId)) continue;
+          const entry = rule.sent.find(
+            (e) =>
+              !e.manual &&
+              Number(e.destMessageId) === Number(destMsgId) &&
+              Number(e.sourceMessageId) === Number(sourceMsgId) &&
+              Utils.samePicGroup(e.sourceGroupId, sourceGroupId)
+          );
+          if (!entry) continue;
+          if (Boolean(entry.maint) === Boolean(on)) return false;
+          if (on) entry.maint = true;
+          else delete entry.maint;
+          Utils.saveSettings(this.settings);
+          this.schedulePicFwdPinUpdate(sourceGroupId);
+          this.schedulePicFwdPinUpdate(destGroupId);
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /** Ảnh đầu tiên trong ngày của nhóm đã /pin on thì mới được gửi tin ghim. */
