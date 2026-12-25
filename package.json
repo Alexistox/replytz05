@@ -22,6 +22,7 @@
     "mathjs": "^14.9.1",
     "mongodb": "^7.10.0",
     "pngjs": "^7.0.0",
+    "qrcode-generator": "^2.0.4",
     "telegram": "^2.22.2"
   },
   "devDependencies": {

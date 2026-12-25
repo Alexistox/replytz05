@@ -2020,9 +2020,10 @@ class Utils {
       MODERNBANK: 'MBV', HIENDAI: 'MBV', VIETNAMHIENDAI: 'MBV',
       TECOMBANK: 'TECHCOMBANK', TECKCOMBANK: 'TECHCOMBANK', TECHOMBANK: 'TECHCOMBANK',
       BIDVVNVX: 'BIDV', ZALOPAY: 'ZALOPAY', ZALO: 'ZALOPAY', MOMO: 'MOMO', VIMOMO: 'MOMO',
+      LIO: 'LIOBANK', LIOBYOCB: 'LIOBANK', MBBANH: 'MBBANK',
     };
     if (alias[b]) return alias[b];
-    const canon = ['VIETCOMBANK','TECHCOMBANK','VIETINBANK','SACOMBANK','AGRIBANK','MBBANK','MBV','VPBANK','TPBANK','LPBANK','HDBANK','EXIMBANK','SEABANK','NAMABANK','BACABANK','BIDV','ACB','VIB','SHB','OCB','MSB','SCB','ABBANK','PVCOMBANK','BVBANK','KIENLONGBANK','VIETBANK','OCEANBANK','GPBANK','CBBANK','COOPBANK','ZALOPAY','MOMO'];
+    const canon = ['LIOBANK','VIETCOMBANK','TECHCOMBANK','VIETINBANK','SACOMBANK','AGRIBANK','MBBANK','MBV','VPBANK','TPBANK','LPBANK','HDBANK','EXIMBANK','SEABANK','NAMABANK','BACABANK','BIDV','ACB','VIB','SHB','OCB','MSB','SCB','ABBANK','PVCOMBANK','BVBANK','KIENLONGBANK','VIETBANK','OCEANBANK','GPBANK','CBBANK','COOPBANK','ZALOPAY','MOMO'];
     const hit = canon.find((c) => b.includes(c));
     if (hit) return hit;
     const key = Object.keys(alias).find((k) => k.length >= 3 && b.includes(k));
@@ -2161,7 +2162,7 @@ class Utils {
     '970427': 'VIETABANK', '970444': 'CBBANK', '970406': 'DONGABANK', '970408': 'GPBANK',
     '970424': 'SHINHAN', '970457': 'WOORI', '970458': 'UOB', '970421': 'VRB',
     '970434': 'INDOVINA', '970456': 'IBK', '546034': 'CAKE', '546035': 'UBANK', '963388': 'TIMO',
-    '971101': 'ZALOPAY', '971025': 'MOMO',
+    '971101': 'ZALOPAY', '971025': 'MOMO', '963369': 'LIOBANK',
   };
 
   static parseEmvTlv(str) {
@@ -3120,6 +3121,7 @@ class Utils {
 
   static matchBankName(foldedText) {
     const rules = [
+      [/lio\s*bank/, 'Liobank'],
       [/vietcombank|\bvcb\b/, 'Vietcombank'],
       [/vietinbank|\bvietin\b|\bctg\b/, 'VietinBank'],
       [/bidvvnvx|\bbidv\b/, 'BIDV'],
@@ -3128,7 +3130,7 @@ class Utils {
       [/agribank/, 'Agribank'],
       [/techcombank|tecombank|teckcombank|techombank|\btcb\b/, 'Techcombank'],
       [/\bmbv\b|mbv\s*bank|modern\s*bank|viet\s*nam\s*hien\s*dai|hien\s*dai|ocean\s*bank|oceanbank/, 'MBV'],
-      [/mbbank|mb\s*bank|\bmb\b/, 'MB'],
+      [/mbbank|mb\s*ban[kh]|\bmb\b/, 'MB'],
       [/\bacb\b/, 'ACB'],
       [/vpbank|\bvpb\b/, 'VPBank'],
       [/tpbank|\btpb\b/, 'TPBank'],
@@ -3204,7 +3206,9 @@ class Utils {
       { bankCode, accountNumber, accountName, amount },
       info.remark || ''
     );
-    const buffer = await Utils.fetchVietQRImage(url);
+    const buffer = VietQrLib.needsLocalQr(bankCode)
+      ? VietQrLib.renderLocalVietQr({ bankCode, accountNumber, accountName, amount }, info.remark || '')
+      : await Utils.fetchVietQRImage(url);
     const remark = String(info.remark || '').trim();
     return {
       ok: true,

@@ -556,6 +556,35 @@ const { PIC_FORWARD_KINDS, T } = new Function(
   assert.strictEqual(Utils.matchBankName('momo'), 'MoMo');
   assert.strictEqual(Utils.VIETQR_BANKS['971025'], 'MOMO');
   assert.strictEqual(Utils.findVietQrBankCode('BIDV'), '970418');
+  // Liobank có mã riêng, không được rơi về OCB; "mbbanh" là gõ nhầm MBBank
+  for (const name of ['Liobank', 'LIOBANK', 'lio bank', 'Liobank by OCB', 'Lio bank by OCB', 'Ngân hàng số Liobank']) {
+    assert.strictEqual(Utils.findVietQrBankCode(name), '963369', name);
+    assert.strictEqual(Utils.normalizeVnBank(name), 'LIOBANK', name);
+    assert.strictEqual(Utils.matchBankName(name.toLowerCase()), 'Liobank', name);
+  }
+  assert.strictEqual(Utils.findVietQrBankCode('OCB'), '970448');
+  assert.strictEqual(Utils.normalizeVnBank('OCB'), 'OCB');
+  for (const name of ['mbbanh', 'MB banh', 'Mbbank', 'MB']) {
+    assert.strictEqual(Utils.findVietQrBankCode(name), '970422', name);
+    assert.strictEqual(Utils.normalizeVnBank(name), 'MBBANK', name);
+    const p = Utils.parseTransferInfoForVietQr(`${name}\n0123456789\nNGUYEN VAN A\n50000`);
+    assert.ok(p && p.bankCode === '970422' && p.accountName === 'NGUYEN VAN A', name);
+  }
+  {
+    // Chuỗi QR tự tạo phải giống hệt img.vietqr.io (mẫu lấy thật với mã OCB)
+    const lib = require('./lib/vietqr');
+    const base = { bankCode: '970448', accountNumber: '0123456789', amount: 50000 };
+    assert.strictEqual(lib.buildVietQrPayload(base), '00020101021238540010A00000072701240006970448011001234567890208QRIBFTTA53037045405500005802VN63049297');
+    assert.strictEqual(lib.buildVietQrPayload(base, 'Tiền hàng'), '00020101021238540010A00000072701240006970448011001234567890208QRIBFTTA53037045405500005802VN62130809Tien hang63045443');
+    assert.ok(lib.needsLocalQr('963369') && !lib.needsLocalQr('970448') && !lib.needsLocalQr('970422'));
+    // Tin chữ Liobank → ảnh QR → quét lại đúng thông tin
+    const p = Utils.parseTransferInfoForVietQr('Liobank\n0123456789\nNGUYEN VAN A\n50000');
+    assert.ok(p && p.bankCode === '963369' && p.accountNumber === '0123456789' && p.accountName === 'NGUYEN VAN A' && p.amount === 50000);
+    for (const [amount, remark] of [[50000, ''], [null, ''], [999999999, 'Thanh toán đơn hàng số 123456 & <cảm ơn>']]) {
+      const png = lib.renderLocalVietQr({ ...p, amount }, remark);
+      assert.deepStrictEqual(Utils.decodeVietQr(png), { amount, account: '0123456789', name: null, bank: 'LIOBANK', bin: '963369' });
+    }
+  }
   const vibMsg = Utils.parseTransferInfoForVietQr('vib bank\n719890610\nNGUYEN BA QUANG\n53000');
   assert.ok(vibMsg, 'tin VIB không nhãn phải parse được');
   assert.strictEqual(vibMsg.bankCode, '970441');
